@@ -276,8 +276,9 @@ void SetFrameBuffers(const char* caller, uint32_t pp) {
         g_depth = zf ? NewSurface(w, h, zf, zf == 0x30 || zf == 0x31 ? 2 : 4) : 0;  // 0x30 LIN_D16, 0x31 LIN_F16
     }
     if (!g_backend) {
-        g_backend = gpu::CreateBackend();
-        if (!g_backend->Init(w, h)) LOGE("d3d: renderer init failed");
+        app::Renderer renderer = gpu::Renderer(app::Get().renderer);
+        g_backend = gpu::CreateRenderer(renderer);
+        if (!g_backend->Init(w, h)) LOGE("d3d: %s init failed", app::RendererName(renderer));
         if (kRenderThread) g_backend = gpu::CreateThreadedBackend(std::move(g_backend));
     }
     g_state.viewport = {0, 0, w, h, 0.0f, 1.0f};

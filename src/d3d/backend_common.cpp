@@ -869,4 +869,14 @@ std::array<float, 9> ColourBlindMatrix(uint32_t mode) {
     return m;
 }
 
+// no Vulkan renderer here: its setting, Wine's default, draws with Direct3D 11
+app::Renderer Renderer(app::Renderer setting) {
+    return setting == app::Renderer::Vulkan ? app::Renderer::D3D11 : setting;
+}
+
+std::unique_ptr<Backend> CreateRenderer(app::Renderer setting) {
+    if (Renderer(setting) == app::Renderer::D3D11) return CreateD3D11Backend();
+    return CreateBackend();
+}
+
 }  // namespace gpu
