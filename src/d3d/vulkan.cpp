@@ -825,7 +825,7 @@ private:
     ComPtr<IDXGIFactory4> factory_;
     HMONITOR hdr_mon_ = nullptr;
     bool hdr_display_ = false;
-    bool hdr_want_ = false;  // asked for: display on and the option set
+    bool hdr_want_ = false;  // asked for: the display has Windows HDR on
     bool hdr_out_ = false;   // the swap chain is HDR10
     float peak_nits_ = kDefaultPeakNits;
     float paper_nits_ = kDefaultPaperNits;
@@ -938,7 +938,7 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     uint32_t w = uint32_t(std::max<LONG>(rc.right - rc.left, 1));
     uint32_t h = uint32_t(std::max<LONG>(rc.bottom - rc.top, 1));
     DetectHdr();
-    hdr_want_ = hdr_display_ && game::Opt().hdr_output;
+    hdr_want_ = hdr_display_;
     if (!CreateSwapChain(w, h, app::Get().vsync, hdr_want_) && !minimized_) return false;
     Begin();
     CreateQueries();
@@ -3131,7 +3131,8 @@ void VulkanBackend::ResizeSwap() {
     uint32_t w = uint32_t(std::max<LONG>(rc.right - rc.left, 0));
     uint32_t h = uint32_t(std::max<LONG>(rc.bottom - rc.top, 0));
     bool vsync = app::Get().vsync;
-    bool hdr = hdr_display_ && game::Opt().hdr_output;
+    // Windows HDR on: HDR10 either way, SDR is encoded as Windows shows it rather than left to the driver
+    bool hdr = hdr_display_;
     minimized_ = !w || !h;
     if (minimized_) return;
     bool same = w == bb_w_ && h == bb_h_ && vsync == vsync_ && hdr == hdr_want_;
@@ -3397,7 +3398,7 @@ bool VulkanBackend::EnsureOutTargets() {
 }
 
 // the frame and the panel each into a target of their own, then both into the swap chain image as HDR10; the panel
-// stays at SDR white
+// stays at SDR white, and so does the frame with HDR output off
 void VulkanBackend::DrawHdrFrame(Image* shown, Image& bb) {
     for (Image& o : out_) ClearImage(o);
     SetBlitTarget(out_[0]);
@@ -3405,8 +3406,10 @@ void VulkanBackend::DrawHdrFrame(Image* shown, Image& bb) {
     SetBlitTarget(out_[1]);
     RenderUi();
     PassDraw out{.hlsl = kHdrHlsl, .ps = "hdr10", .out = &bb, .src = {&out_[0], &out_[1]}};
+    bool sdr = !game::Opt().hdr_output;
     out.p[0] = paper_nits_;
-    out.p[1] = peak_nits_;
+    out.p[1] = sdr ? paper_nits_ : peak_nits_;
+    out.p[2] = sdr ? 1.0f : 0.0f;
     RunPass(out);
 }
 
