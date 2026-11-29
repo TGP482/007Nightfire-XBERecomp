@@ -363,6 +363,7 @@ private:
     void LatchPackImage(Tex& tx);
     void CreatePackTexture(Tex& r, const texturedumper::Image& img);
     void EnsurePixelShader(const PixelKey& pk, DrawShaders& sh);
+    void CaptureTextures(const State& s, const DrawTextures& stages);
     void BuildPipelineKey(const State& s, const Assembled& a, uint64_t vh, uint64_t ph, PsoKey& k);
     const Program* EnsureProgram(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps);
     const States& EnsureStates(const PsoKey& k);
@@ -445,6 +446,7 @@ private:
     void BlitFrame(ID3D11ShaderResourceView* shown);
     void RenderUi();
     void PollLate();
+    void FinishCapture(const Surface& front);
     void ReleaseOldTextures();
     void CountFps();
     void ApplySettings();
@@ -461,6 +463,10 @@ private:
     struct Late;
     void ResetLate(Late& l, const Target& t);
     void RecordLateCopy(Late& l, ID3D11Texture2D* src);
+    // F3 capture: a view CapSave shrinks to w x h and writes, colour times mul
+    void CapSave(ID3D11ShaderResourceView* srv, uint32_t w, uint32_t h, float mul, const char* name);
+    void CapSave(Target& t, const char* name);
+    void CapStep(const Surface& rt);
 
     ComPtr<IDXGIFactory4> factory_;
     ComPtr<ID3D11Device> dev_;
@@ -528,6 +534,14 @@ private:
     uint32_t recent_used_next_ = 0;
     std::unordered_map<uint64_t, Tex> textures_;  // by data address, a P8 texture's with its palette's above
     std::unordered_map<uint64_t, Tex> pack_textures_;  // texture pack images by key, kept for the run
+    CaptureLog cap_;
+    struct CapTex {
+        ComPtr<ID3D11ShaderResourceView> srv;
+        uint32_t data;
+        uint32_t w;
+        uint32_t h;
+    };
+    std::vector<CapTex> cap_tex_;
     Target* bound_rt_ = nullptr;
     Target* bound_ds_ = nullptr;
     Target* draw_rt_ = nullptr;  // the draw's targets, the bound ones go when a texture's copy is drawn
@@ -1107,6 +1121,7 @@ bool D3D11Backend::DepthCopy(const State& s) {
     if (di == targets_.end() || si == targets_.end() || di == si) return false;
     Target& dst = di->second;
     Target& src = si->second;
+    if (cap_.file) fprintf(cap_.file, "%04u depth copy %08X to %08X\n", cap_.i++, src.data, dst.data);
     if (src.samples > 1) return CopyWholeDepth(src, dst);
     const Pass* pass = EnsurePass(kDepthCopyKey, kDepthHlsl, "vs", "psmain");
     if (!pass) return false;
@@ -1420,6 +1435,20 @@ void D3D11Backend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh) {
     shader_src_[sh.pkey ^ kPixelKeySalt] = sh.ph;
 }
 
+void D3D11Backend::CaptureTextures(const State& s, const DrawTextures& stages) {
+    for (int i = 0; i < 4; i++) {
+        TextureDesc d;
+        if (!s.textures[size_t(i)] || !Describe(s.textures[size_t(i)], d)) continue;
+        bool tg = targets_.count(SizedTargetKey(d.data, Format(d.format).depth, d.width, d.height));
+        ID3D11ShaderResourceView* srv = stages.srv[i];
+        fprintf(cap_.file, " | t%d %08X fmt %X %ux%u%s%s", i, d.data, d.format, d.width, d.height,
+                tg ? " target" : "", srv ? "" : " unbound");
+        if (srv && !tg && stages.info[i].kind == kTex2D && cap_.seen.insert(d.data).second) {
+            cap_tex_.push_back({srv, d.data, d.width, d.height});
+        }
+    }
+}
+
 void D3D11Backend::BuildPipelineKey(const State& s, const Assembled& a, uint64_t vh, uint64_t ph, PsoKey& k) {
     std::memset(&k, 0, sizeof(k));
     k.vs = vh;
@@ -1695,6 +1724,7 @@ void D3D11Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     }
     TickScope perf_draw{g_perf.draw_ticks};
     g_perf.draws++;
+    if (cap_.file) CapStep(s.rt);
     if (DepthCopy(s)) return;
     Assembled& a = asm_;
     if (!Assemble(s, prim, start, count, indices, a)) return;
@@ -1734,6 +1764,12 @@ void D3D11Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     SurfaceSize(bound_rt_ ? s.rt : s.zs, size.w, size.h);
     DrawConstants c{};
     UploadConstants(s, sh, k, stages, size, c);
+    if (cap_.file) {
+        WriteDrawLine(cap_, s, {prim, count, bound_ds_ ? s.zs.data : 0}, k, c);
+        CaptureTextures(s, stages);
+        EndDrawLine(cap_, s, a, count, c);
+        CaptureShaders(cap_, s, a, sh, pk);
+    }
     SetTextureViewsAndSamplers(s, a, stages);
     SetViewportScissor(s, size.w);
 
@@ -1892,6 +1928,11 @@ void D3D11Backend::Clear(const State& s, uint32_t count, const uint8_t* rects, u
         return;
     }
     PerfScope perf_clear{g_perf.clear};
+    if (cap_.file) {
+        CapStep(s.rt);
+        fprintf(cap_.file, "%04u clear rt %08X ds %08X flags %X color %08X z %.3f\n", cap_.i++, s.rt.data, s.zs.data,
+                flags, color, z);
+    }
     Target* rt = (flags & kClearTarget) ? EnsureTarget(s.rt, false) : nullptr;
     Target* ds = (flags & (kClearZ | kClearStencil)) ? EnsureTarget(s.zs, true) : nullptr;
     std::vector<RECT> rs;
@@ -1982,6 +2023,10 @@ void D3D11Backend::Occlusion(const State& s, const float p[kOcclusionParams]) {
     D3D11_RECT rect = ScaledViewportRect(v, *rt);
     if (rect.right <= rect.left || rect.bottom <= rect.top || zr <= 0) return;
     if (!EnsureAoTargets(rt->w, rt->h)) return;
+    if (cap_.file) {
+        CapStep(s.rt);
+        fprintf(cap_.file, "%04u occlusion rt %08X ds %08X\n", cap_.i++, s.rt.data, s.zs.data);
+    }
     float rect_w = float(rect.right - rect.left);
     float rect_h = float(rect.bottom - rect.top);
     // kAoHlsl's proj, zp, vp, opt and fog; each pass sets its blur step in opt.zw
@@ -2073,6 +2118,11 @@ void D3D11Backend::Copy(const Surface& src, const Surface& dst, uint32_t count, 
                         uint32_t dst_points, float, float) {
     PerfScope perf_copy{g_perf.copy};
     Target* src_t = FindTarget(src, false);
+    if (cap_.file) {
+        const char* from = "memory";
+        if (src_t) from = src_t->drawn ? "target" : "idle target";
+        fprintf(cap_.file, "%04u copy %08X %s to %08X\n", cap_.i++, src.data, from, dst.data);
+    }
     // pixels the CPU made: the copy happens in memory, textures and targets pick it up from there
     if (!src_t || !src_t->drawn) {
         if (!CopySurfaceMemory(src, dst, count, src_rects, dst_points)) {
@@ -2093,6 +2143,11 @@ void D3D11Backend::Copy(const Surface& src, const Surface& dst, uint32_t count, 
         return;
     }
     CopyByRegion(*src_t, src_t->res.Get(), *dst_t, l);
+    if (cap_.file) {
+        char name[32];
+        snprintf(name, sizeof(name), "%04u_copy_%08X", cap_.i, dst_t->data);
+        CapSave(*dst_t, name);
+    }
 }
 
 void D3D11Backend::DetectHdr() {
@@ -2327,6 +2382,20 @@ void D3D11Backend::DrawHdrFrame(ID3D11ShaderResourceView* shown) {
     RunPass(out);
 }
 
+void D3D11Backend::FinishCapture(const Surface& front) {
+    CapStep(Surface{});
+    if (Target* f = FindTarget(front, false)) CapSave(*f, "final");
+    for (auto& t : cap_tex_) {
+        char name[32];
+        snprintf(name, sizeof(name), "tex_%08X", t.data);
+        CapSave(t.srv.Get(), t.w, t.h, 1, name);
+    }
+    fclose(cap_.file);
+    cap_.file = nullptr;
+    cap_tex_.clear();
+    LOGI("d3d11: frame captured to %s", cap_.dir.string().c_str());
+}
+
 void D3D11Backend::ReleaseOldTextures() {
     constexpr uint64_t kSweepEvery = 60;    // presents between sweeps
     constexpr size_t kTexturesKept = 2048;  // no sweep below this many
@@ -2355,6 +2424,11 @@ void D3D11Backend::CountFps() {
 
 void D3D11Backend::Present(const Surface& front) {
     PerfScope perf_present{g_perf.present};
+    if (cap_.file) {
+        FinishCapture(front);
+    } else if (g_capture.exchange(false) && CaptureOn()) {
+        StartCapture(cap_);
+    }
     DetectHdr();
     ResizeSwap();
     Target* t = EnsureTarget(front, false);
@@ -2564,6 +2638,37 @@ void D3D11Backend::RecordLate(uint32_t data) {
     if (!src.res) return;
     if (src.down) l.down = src.down;
     RecordLateCopy(l, src.res);
+}
+
+void D3D11Backend::CapSave(ID3D11ShaderResourceView* srv, uint32_t w, uint32_t h, float mul, const char* name) {
+    ComPtr<ID3D11Texture2D> down = Shrink(srv, w, h, {.mul = mul});
+    std::vector<uint8_t> px;
+    if (down && ReadBack(down.Get(), w, h, px)) WriteBmp(cap_, name, px, w, h);
+}
+
+// a multisampled target as its resolved copy; multisampled depth is left out
+void D3D11Backend::CapSave(Target& t, const char* name) {
+    ID3D11ShaderResourceView* srv = ReadableTarget(t).srv;
+    if (srv) CapSave(srv, t.gw, t.gh, t.depth ? 1 : t.range, name);
+}
+
+// the frame moves to another target: save the one it leaves
+void D3D11Backend::CapStep(const Surface& rt) {
+    uint32_t d = rt.header ? mem::VirtualFromPhysical(rt.data) : 0;
+    if (d == cap_.rt) return;
+    auto it = targets_.find(TargetMapKey(cap_.rt, false));
+    if (cap_.rt && it != targets_.end()) {
+        char name[32];
+        snprintf(name, sizeof(name), "%04u_%08X", cap_.i, cap_.rt);
+        CapSave(it->second, name);
+    }
+    auto z = targets_.find(TargetMapKey(cap_.rt, true));
+    if (cap_.rt && z != targets_.end()) {
+        char name[32];
+        snprintf(name, sizeof(name), "%04u_%08X_z", cap_.i, cap_.rt);
+        CapSave(z->second, name);
+    }
+    cap_.rt = d;
 }
 
 void D3D11Backend::SetGamma(const uint8_t* ramp) {
