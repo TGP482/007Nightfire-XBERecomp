@@ -981,14 +981,14 @@ void WriteBmp(const CaptureLog& cap, const char* name, const std::vector<uint8_t
     fclose(f);
 }
 
-// no Vulkan renderer here: its setting, Wine's default, draws with Direct3D 11
-app::Renderer Renderer(app::Renderer setting) {
-    return setting == app::Renderer::Vulkan ? app::Renderer::D3D11 : setting;
-}
+app::Renderer Renderer(app::Renderer setting) { return setting; }
 
 std::unique_ptr<Backend> CreateRenderer(app::Renderer setting) {
-    if (Renderer(setting) == app::Renderer::D3D11) return CreateD3D11Backend();
-    return CreateBackend();
+    switch (setting) {
+        case app::Renderer::D3D11: return CreateD3D11Backend();
+        case app::Renderer::Vulkan: return CreateVulkanBackend();
+        default: return CreateBackend();
+    }
 }
 
 }  // namespace gpu
