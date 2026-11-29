@@ -256,11 +256,8 @@ double PerfMs(PerfClock::time_point t) {
     return std::chrono::duration<double, std::milli>(PerfClock::now() - t).count();
 }
 
-// F3 captures only with diag::CaptureDir set
-bool CaptureOn() {
-    if (diag::CaptureDir().empty()) LOG_FIRST(1, "capture: set XBE_CAPTURE_DIR");
-    return !diag::CaptureDir().empty();
-}
+// F3 captures in every build for now
+bool CaptureOn() { return true; }
 
 void LogPerf() {
     static PerfClock::time_point perf_start = PerfClock::now();
@@ -922,6 +919,12 @@ void CaptureShader(CaptureLog& cap, const char* kind, uint64_t key, const std::s
     fprintf(cap.file, "     %s\n", name);
 }
 
+// XBE_CAPTURE_DIR, else captures beside the exe
+std::filesystem::path CaptureFolder() {
+    const std::filesystem::path& dir = diag::CaptureDir();
+    return dir.empty() ? std::filesystem::path("captures") : dir;
+}
+
 }  // namespace
 
 void StartCapture(CaptureLog& cap) {
@@ -930,7 +933,7 @@ void StartCapture(CaptureLog& cap) {
     char stamp[32];
     snprintf(stamp, sizeof(stamp), "%02u%02u%02u", tm.wHour, tm.wMinute, tm.wSecond);
     std::error_code ec;
-    cap.dir = std::filesystem::weakly_canonical(app::ExeDir() / diag::CaptureDir() / stamp, ec);
+    cap.dir = std::filesystem::weakly_canonical(app::ExeDir() / CaptureFolder() / stamp, ec);
     std::filesystem::create_directories(cap.dir, ec);
     cap.file = _wfopen((cap.dir / "frame.txt").c_str(), L"w");
     cap.i = cap.rt = 0;

@@ -14,6 +14,7 @@ using kernel::G;
 
 constexpr uint32_t kPlayerState = 0xD2;  // u16; 8 to 12 and 16 have no look, 0xB7610 leaves them
 constexpr uint16_t kHanging = 6;         // on a cable; 0xAFB50 turns Bond round if his yaw is 0.0002 off the cable's
+constexpr uint16_t kZipline = 15;        // 0xB0180 slides him down it, facing as he got on (0xAF5A0)
 constexpr uint32_t kPlayerWeapon = 0xB8;
 constexpr uint32_t kWeaponFlags = 0x50;  // bit 0 set by the manual aim button, 0xBA8F0
 constexpr uint8_t kManualAim = 1;
@@ -81,6 +82,9 @@ float g_steer_dx = 0.0f;
 float g_steer_dy = 0.0f;
 
 bool Looks(uint16_t state) { return state < 8 || (state > 12 && state != 16); }
+
+// the sticks never turn Bond on a cable or a zipline, only look up and down
+bool Turns(uint16_t state) { return state != kHanging && state != kZipline; }
 
 bool ManualAim(uint32_t player) {
     return G<uint8_t>(kernel::R32(player + kPlayerWeapon) + kWeaponFlags) & kManualAim;
@@ -154,7 +158,7 @@ void MouseLook(uint32_t player, uint32_t controller, bool aim) {
         g_steer_dy += dy;
         return;
     }
-    if (state == kHanging) dx = 0.0f;
+    if (!Turns(state)) dx = 0.0f;
     g_steer_dx = 0.0f;
     g_steer_dy = 0.0f;
     float per_count = kRadiansPerCount / std::max(G<float>(controller + kControllerZoom), 1.0f);
@@ -172,11 +176,13 @@ void MouseLook(uint32_t player, uint32_t controller, bool aim) {
 void GyroLook(uint32_t player, uint32_t controller) {
     const game::Options& o = game::Opt();
     gyro::Turn turn = gyro::Take(o.gyro);
-    if (app::MenuOpen() || !Looks(G<uint16_t>(player + kPlayerState))) return;
+    uint16_t state = G<uint16_t>(player + kPlayerState);
+    if (app::MenuOpen() || !Looks(state)) return;
     float& pitch = G<float>(controller + kControllerPitch);
     if (turn.recenter) pitch = 0;
     // the gyro's yaw is left positive, as the yaw step, and its pitch down positive
     float yaw = o.invert_pad_x ? -turn.yaw : turn.yaw;
+    if (!Turns(state)) yaw = 0.0f;
     float per_degree = kRadiansPerDegree / std::max(G<float>(controller + kControllerZoom), 1.0f);
     G<float>(controller + kControllerYawStep) += yaw * per_degree;
     pitch -= turn.pitch * per_degree * kQuarterTurnsPerRadian;
@@ -267,13 +273,12 @@ void CopterMouse(X86Context& ctx, uint8_t*) {
     Steer(G<float>(ctx.esp + kCopterTurnAcross), G<float>(ctx.esp + kCopterTurnUpDown));
 }
 
-// at 0xAA805 in zero gravity's move (Bond's states 8 and 9, Equinox), the controller in esi: the mouse turns Bond
-// beside the sticks before the turn is applied
-void ZeroGravityMouse(X86Context& ctx, uint8_t*) {
-    constexpr uint32_t kPlayer = 0x94;  // from the stack pointer
-    uint32_t controller = ctx.esi;
+namespace {
+
+// the mouse turns a move that sets its own turn steps from the sticks, before it applies them
+void TurnStepsByMouse(uint32_t player, uint32_t controller) {
     if (G<int8_t>(controller + kControllerPlayer) != input::KeyboardPlayer()) return;
-    bool aim = Aiming(kernel::R32(ctx.esp + kPlayer), controller);
+    bool aim = Aiming(player, controller);
     float dx;
     float dy;
     if (!input::TakeMouse(dx, dy, aim)) return;
@@ -281,3 +286,14 @@ void ZeroGravityMouse(X86Context& ctx, uint8_t*) {
     G<float>(controller + kControllerYawStep) -= dx * per_count;
     G<float>(controller + kControllerPitchStep) += dy * per_count;
 }
+
+}  // namespace
+
+// at 0xAA805 in zero gravity's move (Bond's states 8 and 9, Equinox), the controller in esi
+void ZeroGravityMouse(X86Context& ctx, uint8_t*) {
+    constexpr uint32_t kPlayer = 0x94;  // from the stack pointer
+    TurnStepsByMouse(kernel::R32(ctx.esp + kPlayer), ctx.esi);
+}
+
+// at 0xAAE6E in the debug fly move (state 5, 0xAAC40), the player in ebx and the controller in esi
+void FlyMouse(X86Context& ctx, uint8_t*) { TurnStepsByMouse(ctx.ebx, ctx.esi); }

@@ -327,6 +327,11 @@ call = "CopterMouse"
 at = 0xAA805
 call = "ZeroGravityMouse"
 
+# the mouse turns Bond in the debug fly move (src/game/mouse.cpp)
+[[hook]]
+at = 0xAAE6E
+call = "FlyMouse"
+
 # an animation change with every layer taken skips its blend (src/game/frame_rate.cpp)
 [[hook]]
 at = 0x33F86

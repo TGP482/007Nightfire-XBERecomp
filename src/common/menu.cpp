@@ -771,6 +771,8 @@ constexpr Row kSettingsRows[] = {
     {Kind::Value, kDumpFormatRow, "DUMP FORMAT"},
 };
 
+constexpr std::string_view kNoclipAction = "noclip";  // bound on the debug page
+
 // the mouse rows, then a bind row for each keyboard and mouse action
 const std::vector<Row>& InputRows() {
     static const std::vector<Row> list = [] {
@@ -789,6 +791,7 @@ const std::vector<Row>& InputRows() {
         const input::Action* actions = input::Actions(&count);
         const char* section = nullptr;
         for (size_t i = 0; i < count; i++) {
+            if (actions[i].id == kNoclipAction) continue;
             if (actions[i].section != section) {
                 section = actions[i].section;
                 out.push_back({Kind::Heading, -1, section});
@@ -861,7 +864,14 @@ const std::vector<Row>& DebugRows() {
             {Kind::Value, kInvincibilityRow, "INVINCIBILITY"},
             {Kind::Value, kInfiniteAmmoRow, "INFINITE AMMO"},
         };
-        if (game::HasNoclip()) out.push_back({Kind::Value, kNoclipRow, "NOCLIP"});
+        if (game::HasNoclip()) {
+            size_t count = 0;
+            const input::Action* actions = input::Actions(&count);
+            auto noclip = [](const input::Action& a) { return a.id == kNoclipAction; };
+            const input::Action* key = std::find_if(actions, actions + count, noclip);
+            out.push_back({Kind::Value, kNoclipRow, "NOCLIP"});
+            out.push_back({Kind::Bind, int(key - actions), key->label});
+        }
         out.push_back({Kind::Heading, -1, "LOAD LEVEL"});
         for (int i = 0; i < int(std::size(kDebugLevels)); i++) {
             out.push_back({Kind::Level, i, kDebugLevels[size_t(i)].label});

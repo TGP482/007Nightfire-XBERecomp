@@ -129,6 +129,7 @@ constexpr Target kActions[] = {
     {{"settings_panel", "SETTINGS PANEL", "F10"}, kHostKey, 0},
     {{"toggle_hud", "TOGGLE HUD", ""}, kHostKey, 0},
     {{"toggle_textures", "TOGGLE TEXTURE REPLACEMENT", ""}, kHostKey, 0},
+    {{"noclip", "NOCLIP KEY", "F1"}, kHostKey, 0},  // on the debug page
     {{"look_up", "LOOK UP", "Up"}, kPitch, 1},
     {{"look_down", "LOOK DOWN", "Down"}, kPitch, -1},
     {{"look_left", "LOOK LEFT", "Left"}, kTurn, -1},
