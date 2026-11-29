@@ -97,6 +97,7 @@ VkFormat Vk(DXGI_FORMAT f) {
         case DXGI_FORMAT_R16_SINT: return VK_FORMAT_R16_SINT;
         case DXGI_FORMAT_R16G16_SINT: return VK_FORMAT_R16G16_SINT;
         case DXGI_FORMAT_R16G16B16A16_SINT: return VK_FORMAT_R16G16B16A16_SINT;
+        case DXGI_FORMAT_R16G16_FLOAT: return VK_FORMAT_R16G16_SFLOAT;
         case DXGI_FORMAT_R10G10B10A2_UNORM: return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
         default: return VK_FORMAT_UNDEFINED;
     }
@@ -354,6 +355,7 @@ struct Image {
     VkImage image = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;    // what shaders read: the colour, or a depth image's depth
     VkImageView attach = VK_NULL_HANDLE;  // a depth image's depth and stencil as an attachment
+    VkImageView stencil = VK_NULL_HANDLE;  // a depth image's stencil, made when ambient occlusion reads it
     Allocation mem;
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -450,7 +452,8 @@ struct PassKey {
     const char* ps;
     VkFormat format;
     uint32_t samples = 1;
-    bool over = false;  // premultiplied colour over the target, which keeps its alpha
+    bool over = false;      // premultiplied colour over the target, which keeps its alpha
+    bool multiply = false;  // colour times the target's, its alpha kept
 };
 
 // Shrink's settings past the source and the size
@@ -674,9 +677,34 @@ private:
     void SetTextureViewsAndSamplers(const State& s, const Assembled& a, const DrawTextures& stages, Bindings& b);
     VkSampler EnsureSampler(const SamplerDesc& d);
     void SetViewportScissor(const State& s, uint32_t gw);
-    void SetBlendFactorStencilRef(const State& s);
+    void SetBlendFactorStencilRef(const State& s, const PsoKey& k);
     void CaptureTextures(const State& s, const DrawTextures& stages);
     void DrawGeometry(const Assembled& a);
+
+    // ambient occlusion: a pass's shader entry, target and what it reads; depth: the scene's, read by the first
+    // pass; src: the pass before; multiply: onto the scene
+    struct AoPass {
+        const char* entry;
+        Image* out;
+        bool multiply = false;
+        Target* depth = nullptr;
+        Image* src = nullptr;
+        float step_x = 0;
+        float step_y = 0;
+    };
+    // what the passes share: kAoHlsl's constants, the scene rectangle, the depth's sample count
+    struct AoFrame {
+        float c[20];
+        RECT rect;
+        uint32_t depth_samples;
+        bool gtao;
+    };
+    // Occlusion, in order, each callee right after its caller
+    void Occlusion(const State& s, const float p[kOcclusionParams]);
+    bool EnsureAoTargets(uint32_t w, uint32_t h);
+    void DrawOcclusionPasses(Target& rt, Target& ds, const AoFrame& f);
+    bool DrawAoPass(const AoFrame& f, const AoPass& pass);
+    VkImageView StencilView(Image& img);
 
     // visibility tests
     uint32_t BeginCountedDraw(const State& s);
@@ -842,6 +870,8 @@ private:
     uint32_t msaa_set_ = 0;  // game::Options::msaa they came from
     bool wide_box_ = false;  // draws between the game's 16:9 box marks
     float wide_box_side_ = kBoxMiddle;
+    bool characters_ = false;  // draws between the game's character marks
+    Image ao_[2];              // occlusion, then blurred across
 
     // surfaces locked without a wait: copies in flight, the newest finished one goes to guest memory
     struct Late {
@@ -960,6 +990,7 @@ VulkanBackend::~VulkanBackend() {
         for (Image& d : dummy_) DestroyImage(d);
         DestroyImage(lut_);
         for (Image& i : out_) DestroyImage(i);
+        for (Image& i : ao_) DestroyImage(i);
         for (Image& i : smaa_lut_) DestroyImage(i);
         for (Image& i : smaa_) DestroyImage(i);
         vkDestroyDescriptorPool(device_, ui_pool_, nullptr);
@@ -1347,6 +1378,7 @@ bool VulkanBackend::CreateImage(const ImageDesc& d, Image& out) {
 void VulkanBackend::DestroyImage(Image& i) {
     if (i.view) vkDestroyImageView(device_, i.view, nullptr);
     if (i.attach) vkDestroyImageView(device_, i.attach, nullptr);
+    if (i.stencil) vkDestroyImageView(device_, i.stencil, nullptr);
     if (i.image) vkDestroyImage(device_, i.image, nullptr);
     memory_.Free(i.mem);
     i = {};
@@ -1713,7 +1745,7 @@ uint64_t PassHash(const PassKey& k) {
     uint64_t h = Hash(&k.hlsl, sizeof(k.hlsl));
     h = Hash(k.vs, std::strlen(k.vs), h);
     h = Hash(k.ps, std::strlen(k.ps), h);
-    const uint32_t tail[3] = {uint32_t(k.format), k.samples, uint32_t(k.over)};
+    const uint32_t tail[4] = {uint32_t(k.format), k.samples, uint32_t(k.over), uint32_t(k.multiply)};
     return Hash(tail, sizeof(tail), h);
 }
 
@@ -1741,6 +1773,14 @@ VkPipeline VulkanBackend::EnsurePassPipeline(const PassKey& k) {
         blend.blendEnable = VK_TRUE;
         blend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
         blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    }
+    // the alpha the game's blends read stays
+    if (k.multiply) {
+        blend.blendEnable = VK_TRUE;
+        blend.srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+        blend.dstColorBlendFactor = VK_BLEND_FACTOR_SRC_COLOR;
         blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
         blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     }
@@ -1915,7 +1955,7 @@ uint32_t VulkanBackend::Samples(uint32_t want) {
     const VkPhysicalDeviceLimits& l = props_.limits;
     VkSampleCountFlags counts = l.framebufferColorSampleCounts & l.framebufferDepthSampleCounts &
                                 l.framebufferStencilSampleCounts & l.sampledImageColorSampleCounts &
-                                l.sampledImageDepthSampleCounts & l.sampledImageIntegerSampleCounts;
+                                l.sampledImageDepthSampleCounts & l.sampledImageStencilSampleCounts;
     uint32_t n = std::clamp(want, 1u, kMostSamples);
     while (n > 1 && !(std::has_single_bit(n) && (counts & n))) n--;
     if (want > 1) LOGR("vulkan: MSAA %ux (asked %u)", n, want);
@@ -2360,7 +2400,10 @@ void VulkanBackend::BuildPipelineKey(const State& s, const Assembled& a, uint64_
     k.rtfmt = bound_rt_ ? bound_rt_->fmt : 0;
     k.samples = bound_rt_ ? bound_rt_->samples : bound_ds_->samples;
     KeyBlend(s, k);
-    if (k.has_ds) KeyDepthStencil(s, a, bound_ds_, k);
+    if (k.has_ds) {
+        KeyDepthStencil(s, a, bound_ds_, k);
+        if (MarksCharacters(k, bound_ds_, guest_w_, guest_h_)) KeyCharacterMark(k);
+    }
     KeyRasterizer(s, a, k);
 }
 
@@ -2587,11 +2630,13 @@ void VulkanBackend::SetViewportScissor(const State& s, uint32_t gw) {
     SetScissor(v.scissor);
 }
 
-void VulkanBackend::SetBlendFactorStencilRef(const State& s) {
+void VulkanBackend::SetBlendFactorStencilRef(const State& s, const PsoKey& k) {
     float bf[4];
     Color(SimpleState(s, kMBlendColor), bf);
     vkCmdSetBlendConstants(Cmd(), bf);
-    vkCmdSetStencilReference(Cmd(), VK_STENCIL_FACE_FRONT_AND_BACK, SimpleState(s, kMStencilRef) & 0xFF);
+    uint32_t ref = SimpleState(s, kMStencilRef) & 0xFF;
+    if (k.ao_mark) ref = characters_ ? kAoCharacterBit : 0;
+    vkCmdSetStencilReference(Cmd(), VK_STENCIL_FACE_FRONT_AND_BACK, ref);
 }
 
 void VulkanBackend::CaptureTextures(const State& s, const DrawTextures& stages) {
@@ -2692,7 +2737,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     vkCmdBindPipeline(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     PushBindings(b);
     SetViewportScissor(s, size.w);
-    SetBlendFactorStencilRef(s);
+    SetBlendFactorStencilRef(s, k);
 
     // geometry, counted while the title runs a visibility test
     uint32_t query = BeginCountedDraw(s);
@@ -2799,7 +2844,15 @@ void VulkanBackend::ClearTarget(Target& t, const State& s, const ClearArgs& c, s
 
 void VulkanBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags, uint32_t color,
                           float z, uint32_t stencil) {
-    if (flags == kClearOcclusion || flags == kClearCharacters) return;
+    if (flags == kClearOcclusion && count == kOcclusionRects && rects) {
+        float p[kOcclusionParams];
+        std::memcpy(p, rects, sizeof(p));
+        return Occlusion(s, p);
+    }
+    if (flags == kClearCharacters) {
+        characters_ = stencil != 0;
+        return;
+    }
     if (flags == kClearWideBox) {
         wide_box_ = stencil != 0;
         wide_box_side_ = std::bit_cast<float>(color);
@@ -2818,6 +2871,110 @@ void VulkanBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, 
     for (Target* t : {rt, ds}) {
         if (t) ClearTarget(*t, s, c, rs);
     }
+}
+
+// the two targets at the scene's size
+bool VulkanBackend::EnsureAoTargets(uint32_t w, uint32_t h) {
+    if (ao_[1].image && ao_[1].w == w && ao_[1].h == h) return true;
+    for (Image& t : ao_) {
+        if (!CreatePassImage(t, kAoFormat, w, h)) return false;
+    }
+    return true;
+}
+
+// Vulkan reads stencil in red, the passes read it in green as Direct3D's X32_G8 view gives it
+VkImageView VulkanBackend::StencilView(Image& img) {
+    if (img.stencil) return img.stencil;
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = img.image;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = img.format;
+    vi.components.g = VK_COMPONENT_SWIZZLE_R;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1};
+    if (vkCreateImageView(device_, &vi, nullptr, &img.stencil) != VK_SUCCESS) img.stencil = VK_NULL_HANDLE;
+    return img.stencil;
+}
+
+// false when its shaders can't be made; what it reads is made readable before its target opens
+bool VulkanBackend::DrawAoPass(const AoFrame& f, const AoPass& pass) {
+    static const std::string ms_hlsl = std::string("#define MS 1\n") + kAoHlsl;
+    bool ms = pass.depth && f.depth_samples > 1;
+    const char* hlsl = ms ? ms_hlsl.c_str() : kAoHlsl;
+    PassKey k{hlsl, "vs", pass.entry, pass.out->format, pass.out->samples};
+    k.multiply = pass.multiply;
+    VkPipeline p = EnsurePassPipeline(k);
+    if (!p) return false;
+    VkImageView views[kStages] = {};
+    if (pass.depth) {
+        views[0] = pass.depth->img.view;
+        views[2] = StencilView(pass.depth->img);
+        if (!views[2]) return false;
+        Transition(pass.depth->img, kReadOnly);
+    }
+    if (pass.src) {
+        Transition(*pass.src, kReadOnly);
+        views[1] = pass.src->view;
+    }
+    BeginRendering(pass.out, nullptr);
+    SetViewport(0, 0, float(pass.out->w), float(pass.out->h));
+    SetScissor(f.rect);
+    float c[20];
+    std::memcpy(c, f.c, sizeof(c));
+    // kAoHlsl's opt.zw: this pass's blur step
+    c[14] = pass.step_x;
+    c[15] = pass.step_y;
+    DrawFullScreen(p, c, sizeof(c), views);
+    return true;
+}
+
+// occlusion from ds's depth, blurred across, then blurred down and multiplied into rt
+void VulkanBackend::DrawOcclusionPasses(Target& rt, Target& ds, const AoFrame& f) {
+    const char* entry = f.gtao ? "gtao" : "occlusion";
+    AoPass occlusion{.entry = entry, .out = &ao_[0], .depth = &ds};
+    if (!DrawAoPass(f, occlusion)) return;
+    AoPass blur{.entry = "occlusion_blur", .out = &ao_[1], .src = &ao_[0], .step_x = 1};
+    if (!DrawAoPass(f, blur)) return;
+    AoPass apply{.entry = "occlusion_apply", .out = &rt.img, .multiply = true, .src = &ao_[1], .step_y = 1};
+    DrawAoPass(f, apply);
+    rt.drawn = true;
+    rt.resolved = false;
+}
+
+void VulkanBackend::Occlusion(const State& s, const float p[kOcclusionParams]) {
+    Target* rt = FindTarget(s.rt, false);
+    Target* ds = FindTarget(s.zs, true);
+    // the frame's own scene only, views drawn to smaller targets are left
+    if (!rt || !ds || rt->gw != guest_w_ || rt->gh != guest_h_ || ds->w != rt->w || ds->h != rt->h ||
+        ds->samples != rt->samples) {
+        return;
+    }
+    const auto& v = s.viewport;
+    float zr = v.max_z - v.min_z;
+    RECT rect = ScaledViewportRect(v, *rt);
+    if (rect.right <= rect.left || rect.bottom <= rect.top || zr <= 0) return;
+    if (!EnsureAoTargets(rt->w, rt->h)) return;
+    if (cap_.file) {
+        CapStep(s.rt);
+        fprintf(cap_.file, "%04u occlusion rt %08X ds %08X\n", cap_.i++, s.rt.data, s.zs.data);
+    }
+    float rect_w = float(rect.right - rect.left);
+    float rect_h = float(rect.bottom - rect.top);
+    // kAoHlsl's proj, zp, vp, opt and fog; each pass sets its blur step in opt.zw
+    // a w buffer's view z from reversed depth d: [10] times the clip w, far * scale / (d + scale)
+    float w_scale = 0;
+    float w_view = 0;
+    if (s.rs[kRsZEnable] == kZUseW) {
+        WRange r = DrawWRange(s, true);
+        w_scale = r.near_w / (r.far_w - r.near_w);
+        w_view = w_scale * r.far_w * p[10];
+    }
+    AoFrame f{.c = {p[0], p[1], p[2], p[3], p[4] * zr, v.min_z + p[5] * zr, w_scale, w_view,
+                    float(rect.left), float(rect.top), rect_w, rect_h, kAoRadius, kAoMaxSpan * rect_h, 0, 0,
+                    p[6], p[7], p[8], 0},
+              .rect = rect,
+              .depth_samples = ds->samples,
+              .gtao = p[9] != 0};
+    DrawOcclusionPasses(*rt, *ds, f);
 }
 
 // one Blit per rect: for formats that differ, or the samples of a multisampled target
