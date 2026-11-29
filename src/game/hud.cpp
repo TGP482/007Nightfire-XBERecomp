@@ -5,7 +5,6 @@
 #include <cmath>
 #include <mutex>
 #include <unordered_map>
-#include <unordered_set>
 
 #include "common/aspect.h"
 #include "common/options.h"
@@ -119,10 +118,13 @@ float g_anchor = kCenter;
 bool g_marker = false;  // the run of items is placed on the world
 std::mutex g_lock;
 std::unordered_map<uint32_t, float> g_anchors;  // 2D item -> its panel's anchor
-std::unordered_set<uint32_t> g_markers;  // 2D items placed on the world
+// 2D items placed on the world -> the anchor their place was moved out by, which places them in place of their panel's
+std::unordered_map<uint32_t, float> g_markers;
 
 float AnchorOf(uint32_t item) {
     std::lock_guard<std::mutex> lock(g_lock);
+    auto marker = g_markers.find(item);
+    if (marker != g_markers.end()) return marker->second;
     auto it = g_anchors.find(item);
     return it == g_anchors.end() ? kCenter : it->second;
 }
@@ -289,7 +291,54 @@ X86_FUNC(sub_000B1F90) {
     uint32_t marker = items ? kernel::R32(items + kGrappleMarker * 4) : 0;
     if (!marker) return;
     std::lock_guard<std::mutex> lock(g_lock);
-    g_markers.insert(marker);
+    g_markers[marker] = kRight;
+}
+
+// The multiplayer names and the assassination target's icon (0xB54D0) are placed on the projected point less half
+// their width, from the view's left. Their center moves out as far as a centered placement brings it in.
+namespace {
+
+// slot: the items the panel adds, as many as its descriptor's +0x16; a name may be another item next frame
+constexpr uint32_t kSlotAdded = 0x04;
+constexpr uint32_t kDescriptorAdded = 0x16;
+constexpr uint32_t kNameHalfWidth = 0x54;  // from the stack pointer at 0xB5A11, the name's item in ecx
+constexpr uint32_t kTargetWidth = 0x20;    // from the stack pointer at 0xB5BB9, the target's item in esi
+int g_names_view = 0;  // the player whose names 0xB54D0 places
+
+void CenterOnWorld(uint32_t item, float half) {
+    uint32_t view = kernel::R32(kViews + uint32_t(g_names_view) * 4);
+    if (!item || !view) return;
+    int16_t& x = kernel::G<int16_t>(item + kItemX);
+    float left = kernel::G<float>(view + kViewLeft);
+    float center = float(x) - left + half;
+    Unnarrow(center, uint32_t(g_names_view), kCenter);
+    x = int16_t(std::lround(left + center - half));
+    std::lock_guard<std::mutex> lock(g_lock);
+    g_markers[item] = kCenter;
+}
+
+}  // namespace
+
+// a player's multiplayer names and radar, cdecl (player, slot, descriptor)
+X86_EXTERN_FUNC(__imp__sub_000B54D0);
+X86_FUNC(sub_000B54D0) {
+    uint32_t controller = kernel::R32(ctx.esp + 4);
+    uint32_t slot = kernel::R32(ctx.esp + 8);
+    uint32_t descriptor = slot ? kernel::R32(slot) : 0;
+    uint32_t added = slot ? kernel::R32(slot + kSlotAdded) : 0;
+    if (added && descriptor) {
+        uint32_t count = kernel::G<uint16_t>(descriptor + kDescriptorAdded);
+        std::lock_guard<std::mutex> lock(g_lock);
+        for (uint32_t i = 0; i < count; i++) g_markers.erase(kernel::R32(added + i * 4));
+    }
+    g_names_view = controller ? kernel::G<int8_t>(controller + kControllerPlayer) : 0;
+    __imp__sub_000B54D0(ctx, base);
+}
+
+void NameOnWorld(X86Context& ctx, uint8_t*) { CenterOnWorld(ctx.ecx, kernel::G<float>(ctx.esp + kNameHalfWidth)); }
+
+void TargetOnWorld(X86Context& ctx, uint8_t*) {
+    CenterOnWorld(ctx.esi, kernel::G<float>(ctx.esp + kTargetWidth) / 2);
 }
 
 // a film starts, cdecl (film, loops, volume)

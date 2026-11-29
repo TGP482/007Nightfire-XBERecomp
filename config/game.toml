@@ -317,6 +317,15 @@ on_true = 0xAA4A9
 at = 0x23838
 call = "GuidedMissileMouse"
 
+# the multiplayer names and the target's icon stay on the players in a wide view (src/game/hud.cpp)
+[[hook]]
+at = 0xB5A11
+call = "NameOnWorld"
+
+[[hook]]
+at = 0xB5BB9
+call = "TargetOnWorld"
+
 # the mouse steers a mini helicopter (src/game/mouse.cpp)
 [[hook]]
 at = 0x27601
