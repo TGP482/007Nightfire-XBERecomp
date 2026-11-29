@@ -52,6 +52,10 @@ constexpr uint32_t kListRows = 0x278;
 constexpr uint32_t kListVisible = 0x500;
 constexpr uint32_t kListRowHeight = 0x530;  // float
 constexpr uint32_t kListTop = 0x534;        // the first row shown
+// its rows, linked by their first field; the first is the head less 4 times the link's index
+constexpr uint32_t kListHead = 0x270;
+constexpr uint32_t kListLink = 0x27C;
+constexpr uint32_t kRowGoesOn = 0x2C8;  // byte: a long text's next row (0x19), which 0x1D and 0x34 count as one
 constexpr uint32_t kListFirstRow = 0x250;  // its scrollbar's, below which a pick goes nowhere (options_menu.cpp)
 constexpr uint32_t kSelectRow = 0x1D;  // message: select the nth row, as its scrollbar does
 constexpr uint32_t kSelectedRow = 0x34;  // message: the row selected
@@ -209,6 +213,18 @@ bool Accepts(uint8_t type) {
            type == kTextBox;
 }
 
+// the row's index as 0x1D and 0x34 count it, a long text's rows as one
+int CountedRow(uint32_t list, int row) {
+    uint32_t head = R32(list + kListHead);
+    uint32_t node = head ? head - R32(list + kListLink) * 4 : 0;
+    int counted = -1;
+    for (int i = 0; node && i <= row; i++) {
+        if (!G<uint8_t>(node + kRowGoesOn)) counted++;
+        node = R32(node);
+    }
+    return counted;
+}
+
 // the list's row under the point, selected the way its scrollbar does when it differs from the last one picked here
 void SelectRow(X86Context& ctx, uint32_t list, int py, bool click) {
     static uint32_t last_list = 0;
@@ -225,10 +241,12 @@ void SelectRow(X86Context& ctx, uint32_t list, int py, bool click) {
     if (!click && list == last_list && row == last_row) return;
     last_list = list;
     last_row = row;
+    // a pick past the counted rows selects none, and 0x34 then walks off the end of the rows
+    int pick = CountedRow(list, row);
     int was = int(kernel::CallGuest(ctx, kPostMessage, {list, kSelectedRow, 0, 0}));
-    kernel::CallGuest(ctx, kPostMessage, {list, kSelectRow, uint32_t(row), 0});
+    kernel::CallGuest(ctx, kPostMessage, {list, kSelectRow, uint32_t(pick), 0});
     // the sound the scrollbar plays for a dpad step up or down (0x97BE0)
-    if (row != was) kernel::CallGuest(ctx, kPlaySound, {row < was ? kSoundLower : kSoundHigher});
+    if (pick != was) kernel::CallGuest(ctx, kPlaySound, {pick < was ? kSoundLower : kSoundHigher});
 }
 
 bool PauseTab(uint32_t page, uint32_t w) {
