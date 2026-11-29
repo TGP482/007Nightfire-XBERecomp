@@ -14,7 +14,6 @@
 #include <toml++/toml.hpp>
 
 #include "app/app.h"
-#include "audio/output.h"
 #include "common/menu.h"
 #include "common/monitor.h"
 #include "common/mouse_keyboard.h"
@@ -260,7 +259,6 @@ void Load(const void* table) {
         for (auto&& [id, value] : *pads)
             if (auto v = value.value<std::string>()) o.pad_buttons[std::string(id.str())] = *v;
     LoadPlayers(t, o.players);
-    audio::SetOutputMode(o.audio_output);
     g_fps_cap_saved = t.contains("fps_cap");
 }
 
@@ -330,7 +328,6 @@ const app::GameInfo app::kGame = {
                 {"fmv_scale", nullptr, &game::Opt().fmv_scale},
                 {"hdr_output", &game::Opt().hdr_output, nullptr},
                 {"colour_blind", nullptr, &game::Opt().colour_blind},
-                {"audio_output", nullptr, &game::Opt().audio_output},
                 {"voice_volume", nullptr, &game::Opt().voice_volume},
                 {"vibration_strength", nullptr, &game::Opt().vibration_strength},
                 {"custom_layouts", nullptr, &game::Opt().custom_layouts},

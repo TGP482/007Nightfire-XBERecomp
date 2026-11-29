@@ -375,8 +375,8 @@ std::string StepPercent(uint32_t& volume, int step) {
 
 std::string StepVoiceVolume(Settings&, int step) { return StepPercent(game::Opt().voice_volume, step); }
 
-std::string StepAudioOutput(Settings&, int step) {
-    uint32_t& mode = game::Opt().audio_output;
+std::string StepAudioOutput(Settings& s, int step) {
+    uint32_t& mode = s.audio_output;
     const char* name = kAudioOutputNames[StepTable(kAudioOutputs, mode, step)];
     audio::SetOutputMode(mode);
     return name;
@@ -932,9 +932,8 @@ void RestoreDefaults(int page) {
     game::Opt().ambient_occlusion = game::Options{}.ambient_occlusion;
     game::Opt().pause_on_focus_loss = game::Options{}.pause_on_focus_loss;
     game::Opt().language = game::Options{}.language;
-    game::Opt().audio_output = game::Options{}.audio_output;
     game::Opt().voice_volume = game::Options{}.voice_volume;
-    audio::SetOutputMode(game::Opt().audio_output);
+    audio::SetOutputMode(s.audio_output);
     game::Opt().monitor = game::Options{}.monitor;
     game::Opt().players = game::Options{}.players;
     g_display_held = false;
