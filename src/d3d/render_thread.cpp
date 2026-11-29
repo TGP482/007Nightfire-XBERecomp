@@ -101,7 +101,7 @@ uint64_t Ns(Clock::time_point t) { return uint64_t(std::chrono::duration_cast<st
 
 class Threaded final : public Backend {
 public:
-    // live: inner follows the renderer setting; renderer: the one inner is
+    // live: inner follows the renderer setting and falls back to the other; renderer: the one inner is
     Threaded(std::unique_ptr<Backend> inner, bool live, app::Renderer renderer)
         : inner_(std::move(inner)), live_(live), renderer_(renderer), ranges_(StateRanges()) {
         ring_ = mem::AllocSystem(kHeaderRing, 64);
@@ -122,7 +122,10 @@ public:
     bool Init(uint32_t width, uint32_t height) override {
         width_ = width;
         height_ = height;
-        return inner_->Init(width, height);
+        if (inner_->Init(width, height)) return true;
+        if (!live_) return false;
+        LOGE("Renderer: %s could not be started", app::RendererName(renderer_));
+        return StartOther(renderer_);
     }
 
     void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) override {
@@ -203,7 +206,12 @@ public:
         if (presents_) inner_->WaitGpuFrame(presents_ - 1);
         presents_++;
         last_present_ = id;
-        if (live_ && Renderer(app::Get().renderer) != renderer_) SwapRenderer();
+        if (!live_) return;
+        if (inner_->Lost()) {
+            Recover();
+        } else if (Renderer(app::Get().renderer) != renderer_) {
+            SwapRenderer();
+        }
     }
 
     void Sync(uint32_t data, uint32_t) override { ReadBack(data, false); }
@@ -271,6 +279,38 @@ private:
             app::Save();
         }
         renderer_ = want;
+        Restarted();
+    }
+
+    // the first renderer in order that starts, skip aside; the settings keep it
+    bool StartOther(app::Renderer skip) {
+        for (app::Renderer r : {app::Renderer::D3D12, app::Renderer::D3D11}) {
+            if (r == skip) continue;
+            inner_.reset();
+            inner_ = CreateRenderer(r);
+            if (!inner_->Init(width_, height_)) {
+                LOGE("Renderer: %s could not be started", app::RendererName(r));
+                continue;
+            }
+            LOGR("Renderer: %s in place of %s", app::RendererName(r), app::RendererName(skip));
+            renderer_ = r;
+            app::Get().renderer = r;
+            app::Save();
+            return true;
+        }
+        return false;
+    }
+
+    // the same renderer again only when the other does not start
+    void Recover() {
+        app::Renderer lost = renderer_;
+        LOGE("Renderer: %s lost the GPU", app::RendererName(lost));
+        Wait(Submit(), WaitFor::Flush, nullptr);
+        if (!StartOther(lost)) {
+            inner_.reset();
+            inner_ = CreateRenderer(lost);
+            if (!inner_->Init(width_, height_)) LOGE("Renderer: %s could not be started again", app::RendererName(lost));
+        }
         Restarted();
     }
 

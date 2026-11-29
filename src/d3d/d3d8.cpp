@@ -1,9 +1,19 @@
 // Direct3D 8 (XDK 4831 and 5849) entry points the title calls, implemented on the host renderer.
 // Resource creation, locking and the XG helpers stay recompiled: they only manage memory.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
 #include <algorithm>
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <cwchar>
+#include <iterator>
 #include <map>
 #include <thread>
 #include <unordered_map>
@@ -280,7 +290,17 @@ void SetFrameBuffers(const char* caller, uint32_t pp) {
         g_backend = gpu::CreateRenderer(renderer);
         // the threaded backend keeps the size for a renderer swapped in later
         if (kRenderThread) g_backend = gpu::CreateThreadedBackend(std::move(g_backend), renderer);
-        if (!g_backend->Init(w, h)) LOGE("d3d: %s init failed", app::RendererName(renderer));
+        if (!g_backend->Init(w, h)) {
+            LOGE("d3d: renderer init failed");
+            wchar_t text[160];
+            swprintf(text, std::size(text),
+                     L"%hs could not be started. Make sure your graphics card supports it and its driver is up to "
+                     L"date.",
+                     app::RendererName(renderer));
+            // no owner window: this runs on the title's thread and the window may already be fullscreen over the box
+            MessageBoxW(nullptr, text, app::kGame.short_title, MB_ICONERROR | MB_TOPMOST);
+            kernel::Shutdown(1);
+        }
     }
     g_state.viewport = {0, 0, w, h, 0.0f, 1.0f};
     SetDev(kDevRenderTarget, g_buffers[1]);

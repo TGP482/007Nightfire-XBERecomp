@@ -217,6 +217,7 @@ public:
     void SetGamma(const uint8_t* ramp) override;
     void ClearReport() override { counted_.clear(); }
     // done once the list being recorded, the next fence value, has run
+    bool Lost() override { return dev_ && FAILED(dev_->GetDeviceRemovedReason()); }
     void GetReport(uint32_t report) override { reports_.push_back({report, counted_, fence_value_ + 1}); }
 
     ID3D12Device* Device() override { return dev_.Get(); }

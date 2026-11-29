@@ -304,20 +304,22 @@ std::string StepHdrOutput(Settings&, int step) {
     return OnOff(on);
 }
 
-// in menu order
+// in menu order; Direct3D 12 only where the GPU has it
 constexpr app::Renderer kRendererOrder[] = {app::Renderer::D3D12, app::Renderer::D3D11};
 const char* const kRendererNames[] = {"DIRECTX 12", "DIRECTX 11"};
 
 // a step swaps the renderer at the next frame
 std::string StepRenderer(Settings& s, int step) {
+    static const int first = gpu::D3D12Supported() ? 0 : 1;
+    const int count = int(std::size(kRendererOrder)) - first;
     app::Renderer now = gpu::Renderer(s.renderer);
-    auto at = std::find(std::begin(kRendererOrder), std::end(kRendererOrder), now);
-    int i = int(at - std::begin(kRendererOrder));
+    auto at = std::find(std::begin(kRendererOrder) + first, std::end(kRendererOrder), now);
+    int i = std::min(int(at - std::begin(kRendererOrder)) - first, count - 1);
     if (step) {
-        i = StepIndex(i, step, int(std::size(kRendererOrder)));
-        s.renderer = kRendererOrder[i];
+        i = StepIndex(i, step, count);
+        s.renderer = kRendererOrder[first + i];
     }
-    return kRendererNames[i];
+    return kRendererNames[first + i];
 }
 
 std::string StepMaxFps(Settings& s, int step) {
