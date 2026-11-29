@@ -275,6 +275,11 @@ DSound_StreamVtable2        = 0x162640
 XPP_GamepadType             = 0x15722C
 XPP_MemoryUnitType          = 0
 
+# the debug page's cheats, noclip and level loads, each frame (src/game/debug.cpp)
+[[hook]]
+at = 0x6ACA0
+call = "DebugFrame"
+
 # sprite batch lists take their space off the heap's end (src/game/out_of_memory.cpp)
 [[hook]]
 at = 0x70A72

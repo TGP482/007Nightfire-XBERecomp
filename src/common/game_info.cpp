@@ -338,7 +338,11 @@ const app::GameInfo app::kGame = {
                 {"gyro_recenter_button", nullptr, &game::Opt().gyro.recenter_button},
                 {"msaa", nullptr, &game::Opt().msaa},
                 {"smaa", &game::Opt().smaa, nullptr},
-                {"ambient_occlusion", nullptr, &game::Opt().ambient_occlusion}},  // game settings kept in the settings file
+                {"ambient_occlusion", nullptr, &game::Opt().ambient_occlusion},
+                {"invincibility", &game::Opt().invincibility, nullptr},
+                {"infinite_ammo", &game::Opt().infinite_ammo, nullptr},
+                {"noclip", &game::Opt().noclip, nullptr},
+                {"debug_level", nullptr, &game::Opt().debug_level}},  // game settings kept in the settings file
     .load = game::Load,                     // reads more from the settings file's toml::table
     .save = game::Save,                     // writes more into it
     .init = game::Init,                     // after the settings load, before the window and boot

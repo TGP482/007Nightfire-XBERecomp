@@ -45,10 +45,11 @@ bool g_display_held = false;
 Settings g_display;
 std::string g_display_monitor;  // the held monitor, beside g_display
 
-const char* const kPages[] = {"RECOMP SETTINGS", "MOUSE AND KEYBOARD", "CONTROLLER"};
-constexpr int kPageCount = int(std::size(kPages));
+const char* const kPages[] = {"RECOMP SETTINGS", "MOUSE AND KEYBOARD", "CONTROLLER", "DEBUG"};
 constexpr int kInputPage = 1;
 constexpr int kPadPage = 2;
+constexpr int kDebugPage = 3;
+int PageCount() { return game::kDebug ? int(std::size(kPages)) : kDebugPage; }
 int g_page = 0;
 
 // the key binding in progress: its keys must be let go before the next press binds
@@ -645,6 +646,9 @@ enum RowId {
     kMouseStaticAimRow,
     kPadStaticAimRow,
     kRendererRow,
+    kInvincibilityRow,
+    kInfiniteAmmoRow,
+    kNoclipRow,
 };
 
 // in RowId order
@@ -700,6 +704,9 @@ constexpr StepFn kSteps[] = {
     StepToggle<&game::Options::mouse_static_aim>,
     StepToggle<&game::Options::pad_static_aim>,
     StepRenderer,
+    StepToggle<&game::Options::invincibility>,
+    StepToggle<&game::Options::infinite_ammo>,
+    StepToggle<&game::Options::noclip>,
 };
 
 bool Held(int id) { return id == kMonitorRow || id == kDisplayModeRow || id == kResolutionRow; }
@@ -812,6 +819,57 @@ constexpr Row kPadRows[] = {
     {Kind::Value, kGyroRecenterRow, "RECENTER BUTTON"},
     {Kind::Value, kGyroCalibrateRow, "CALIBRATE GYRO"},
 };
+
+// the missions in the game's order (0x17C580) and their parts (0x17E180), as default.xbe's level ids
+struct DebugLevel {
+    const char* label;
+    uint32_t level;
+};
+constexpr DebugLevel kDebugLevels[] = {
+    {"PARIS PRELUDE", 0x09000001},
+    {"THE EXCHANGE PART 1", 0x07000005},
+    {"THE EXCHANGE PART 2", 0x07000006},
+    {"THE EXCHANGE PART 3", 0x07000007},
+    {"THE EXCHANGE PART 4", 0x07000008},
+    {"ALPINE ESCAPE", 0x09000005},
+    {"ENEMIES VANQUISHED", 0x09000006},
+    {"DOUBLE CROSS PART 1", 0x07000001},
+    {"DOUBLE CROSS PART 2", 0x07000002},
+    {"DOUBLE CROSS PART 3", 0x07000003},
+    {"DOUBLE CROSS PART 4", 0x07000004},
+    {"NIGHT SHIFT PART 1", 0x07000009},
+    {"NIGHT SHIFT PART 2", 0x0700000A},
+    {"NIGHT SHIFT PART 3", 0x0700000B},
+    {"CHAIN REACTION PART 1", 0x0700000C},
+    {"CHAIN REACTION PART 2", 0x0700000D},
+    {"PHOENIX FIRE PART 1", 0x07000011},
+    {"PHOENIX FIRE PART 2", 0x07000012},
+    {"PHOENIX FIRE PART 3", 0x0700004A},
+    {"PHOENIX FIRE PART 4", 0x07000013},
+    {"DEEP DESCENT", 0x09000002},
+    {"ISLAND INFILTRATION", 0x09000003},
+    {"COUNTDOWN PART 1", 0x07000014},
+    {"COUNTDOWN PART 2", 0x07000015},
+    {"COUNTDOWN PART 3", 0x07000016},
+    {"EQUINOX", 0x0700001B},
+};
+
+const std::vector<Row>& DebugRows() {
+    static const std::vector<Row> list = [] {
+        std::vector<Row> out = {
+            {Kind::Heading, -1, "CHEATS"},
+            {Kind::Value, kInvincibilityRow, "INVINCIBILITY"},
+            {Kind::Value, kInfiniteAmmoRow, "INFINITE AMMO"},
+        };
+        if (game::HasNoclip()) out.push_back({Kind::Value, kNoclipRow, "NOCLIP"});
+        out.push_back({Kind::Heading, -1, "LOAD LEVEL"});
+        for (int i = 0; i < int(std::size(kDebugLevels)); i++) {
+            out.push_back({Kind::Level, i, kDebugLevels[size_t(i)].label});
+        }
+        return out;
+    }();
+    return list;
+}
 
 // the game's options for a section, inserted before rows[at]
 void InsertGameOptions(std::vector<Row>& rows, size_t at, game::OptionPlace place) {
@@ -937,6 +995,13 @@ void RestoreDefaults(int page) {
         RestorePadDefaults();
         return;
     }
+    if (page == kDebugPage) {
+        game::Opt().invincibility = false;
+        game::Opt().infinite_ammo = false;
+        game::Opt().noclip = false;
+        Save();
+        return;
+    }
     Settings& s = Get();
     std::string join_ip = s.join_ip;
     s = Settings{};
@@ -989,13 +1054,14 @@ RowLayout MeasureRow() {
     return row;
 }
 
-// the row is the only nav stop, filled while focused
-void DrawNavStop(const RowLayout& row) {
-    ImGui::Selectable("##row", false, ImGuiSelectableFlags_AllowOverlap, ImVec2(row.width, row.height));
+// the row is the only nav stop, filled while focused; true once clicked or accepted
+bool DrawNavStop(const RowLayout& row) {
+    bool pressed = ImGui::Selectable("##row", false, ImGuiSelectableFlags_AllowOverlap, ImVec2(row.width, row.height));
     if (ImGui::IsItemFocused()) {
         ImU32 fill = ImGui::GetColorU32(ImGuiCol_Header);
         ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), fill);
     }
+    return pressed;
 }
 
 // the focused row steps on the left and right keys
@@ -1219,6 +1285,19 @@ void DrawPadBindRow(const Row& row) {
     if (seen.pressed >= 0 && BindingSettled()) StartCapture(row.id, 0, true);
 }
 
+// a click or accept asks default.xbe for the level and closes the panel
+void DrawLevelRow(const Row& row) {
+    RowLayout layout = MeasureRow();
+    ImGui::PushID(row.label);
+    bool chosen = DrawNavStop(layout);
+    DrawLabel(layout, row.label);
+    EndRow(layout);
+    if (!chosen) return;
+    game::Opt().debug_level = kDebugLevels[size_t(row.id)].level;
+    Save();
+    ToggleMenu();
+}
+
 void DrawRow(const Row& row) {
     if (row.kind == Kind::Heading) {
         DrawHeading(row.label);
@@ -1226,6 +1305,8 @@ void DrawRow(const Row& row) {
         DrawBindRow(row);
     } else if (row.kind == Kind::PadBind) {
         DrawPadBindRow(row);
+    } else if (row.kind == Kind::Level) {
+        DrawLevelRow(row);
     } else {
         DrawValueRow(row);
     }
@@ -1255,16 +1336,17 @@ void DrawTabs() {
     // a selection made here shows from the next frame, the tab drawn this one still reads as selected
     int step = TabStep();
     bool stepped = step != 0 && BindingSettled();
-    if (stepped) g_page = StepIndex(g_page, step, kPageCount);
+    if (stepped) g_page = StepIndex(g_page, step, PageCount());
     ImGui::PushStyleColor(ImGuiCol_Tab, kField);
     ImGui::PushStyleColor(ImGuiCol_TabHovered, kFieldHovered);
     ImGui::PushStyleColor(ImGuiCol_TabSelected, kHighlight);
     ImGui::PushStyleColor(ImGuiCol_TabSelectedOverline, kHeading);
     ImGui::PushStyleVar(ImGuiStyleVar_TabRounding, 0.0f);
     if (ImGui::BeginTabBar("##pages")) {
-        float spacing = ImGui::GetStyle().ItemInnerSpacing.x * float(kPageCount - 1);
-        float width = (ImGui::GetContentRegionAvail().x - spacing) / float(kPageCount);
-        for (int page = 0; page < kPageCount; page++) DrawTab(page, width, stepped);
+        int count = PageCount();
+        float spacing = ImGui::GetStyle().ItemInnerSpacing.x * float(count - 1);
+        float width = (ImGui::GetContentRegionAvail().x - spacing) / float(count);
+        for (int page = 0; page < count; page++) DrawTab(page, width, stepped);
         ImGui::EndTabBar();
     }
     ImGui::PopStyleVar();
@@ -1287,6 +1369,8 @@ void DrawHint() {
         hint = "Press a key or mouse button to bind, Escape cancels";
     } else if (g_page == kInputPage && g_hovered_box >= 0) {
         hint = "Right click or Delete clears the key";
+    } else if (g_page == kDebugPage) {
+        hint = "Enter or a click loads the level, from the main menu or in game";
     }
     ImGui::PushStyleColor(ImGuiCol_Text, kDim);
     ImGui::TextUnformatted(game::PanelText(hint).c_str());
@@ -1358,6 +1442,10 @@ const rows::Row* rows::Page(int page, size_t* count) {
         *count = PadRows().size();
         return PadRows().data();
     }
+    if (page == kDebugPage && game::kDebug) {
+        *count = DebugRows().size();
+        return DebugRows().data();
+    }
     if (page != kInputPage) return nullptr;
     *count = InputRows().size();
     return InputRows().data();
@@ -1377,7 +1465,7 @@ std::string rows::Value(const Row& row, int step) {
 }
 
 void rows::Defaults(int page) {
-    if (page >= 0 && page < kPageCount) RestoreDefaults(page);
+    if (page >= 0 && page < PageCount()) RestoreDefaults(page);
 }
 
 void rows::Bind(const Row& row) {

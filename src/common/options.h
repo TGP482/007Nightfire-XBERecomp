@@ -21,6 +21,13 @@ inline constexpr float kMinDeadZone = 0.1f;
 inline constexpr uint32_t kMinVibration = 10;
 inline constexpr uint32_t kMaxVibration = 200;
 inline constexpr uint32_t kGameFov = 75;  // the game's 60 degrees vertical as horizontal degrees on a 4:3 frame
+// the F10 DEBUG page and its cheats
+#ifdef NDEBUG
+inline constexpr bool kDebug = false;
+#else
+inline constexpr bool kDebug = true;
+#endif
+bool HasNoclip();  // each image's debug.cpp
 // the game's language ids (0xDBE10)
 enum Language : uint32_t {
     kEnglish = 0,
@@ -71,6 +78,10 @@ struct Options {
     std::map<std::string, std::string> keys;  // action id to key names, absent is the default
     std::map<std::string, std::string> pad_buttons;  // controller action id to button name, absent is the stock one
     std::array<PlayerPort, kPlayers> players = {{{true, 0}, {false, 1}, {false, 2}, {false, 3}}};  // by port
+    bool invincibility = false;  // debug builds only
+    bool infinite_ammo = false;
+    bool noclip = false;
+    uint32_t debug_level = 0;  // the level the debug page asked for, default.xbe's id, until default.xbe starts it
 };
 Options& Opt();
 bool ControllerPlugged(int slot);  // game_info.cpp

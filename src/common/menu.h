@@ -18,13 +18,13 @@ void* CursorImage();
 // the panel's rows, for the game's own pause menu
 namespace rows {
 
-enum class Kind { Heading, Value, Bind, PadBind };
+enum class Kind { Heading, Value, Bind, PadBind, Level };
 struct Row {
     Kind kind;
-    int id;  // a value row's setting, a bind row's input action, a pad bind row's controller action
+    int id;  // a value row's setting, a bind row's input action, a pad bind row's controller action, a level's index
     const char* label;
 };
-const Row* Page(int page, size_t* count);         // 0 the settings, 1 mouse and keyboard, 2 controller
+const Row* Page(int page, size_t* count);         // 0 the settings, 1 mouse and keyboard, 2 controller, 3 debug
 std::string Value(const Row& row, int step = 0);  // what the row shows, stepped first when step is not zero
 void Defaults(int page);
 void Bind(const Row& row);  // a bind row waits for the next key or controller button, as the panel's does; Escape cancels
