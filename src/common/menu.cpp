@@ -31,6 +31,7 @@
 #include "common/options.h"
 #include "common/pad_binds.h"
 #include "common/translations.h"
+#include "gpu/backend.h"
 #include "kernel/kernel.h"
 
 namespace app {
@@ -301,6 +302,22 @@ std::string StepHdrOutput(Settings&, int step) {
     bool& on = game::Opt().hdr_output;
     if (step) on = !on;
     return OnOff(on);
+}
+
+// in menu order
+constexpr app::Renderer kRendererOrder[] = {app::Renderer::D3D12, app::Renderer::D3D11};
+const char* const kRendererNames[] = {"DIRECTX 12", "DIRECTX 11"};
+
+// a step swaps the renderer at the next frame
+std::string StepRenderer(Settings& s, int step) {
+    app::Renderer now = gpu::Renderer(s.renderer);
+    auto at = std::find(std::begin(kRendererOrder), std::end(kRendererOrder), now);
+    int i = int(at - std::begin(kRendererOrder));
+    if (step) {
+        i = StepIndex(i, step, int(std::size(kRendererOrder)));
+        s.renderer = kRendererOrder[i];
+    }
+    return kRendererNames[i];
 }
 
 std::string StepMaxFps(Settings& s, int step) {
@@ -625,6 +642,7 @@ enum RowId {
     kVoiceVolumeRow,
     kMouseStaticAimRow,
     kPadStaticAimRow,
+    kRendererRow,
 };
 
 // in RowId order
@@ -679,6 +697,7 @@ constexpr StepFn kSteps[] = {
     StepVoiceVolume,
     StepToggle<&game::Options::mouse_static_aim>,
     StepToggle<&game::Options::pad_static_aim>,
+    StepRenderer,
 };
 
 bool Held(int id) { return id == kMonitorRow || id == kDisplayModeRow || id == kResolutionRow; }
@@ -721,6 +740,7 @@ constexpr Row kSettingsRows[] = {
     {Kind::Value, kFmvScaleRow, "FMV SCALE"},
     {Kind::Value, kColourBlindRow, "COLOUR BLIND MODE"},
     {Kind::Heading, -1, "GRAPHICS"},
+    {Kind::Value, kRendererRow, "RENDERER"},
     {Kind::Value, kAoRow, "AMBIENT OCCLUSION"},
     {Kind::Value, kMsaaRow, "MSAA"},
     {Kind::Value, kSmaaRow, "SMAA"},

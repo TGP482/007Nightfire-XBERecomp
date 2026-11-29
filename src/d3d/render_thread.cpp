@@ -23,6 +23,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "app/app.h"
 #include "core/diag.h"
 #include "core/log.h"
 #include "d3d/simple_dirty.h"
@@ -100,7 +101,9 @@ uint64_t Ns(Clock::time_point t) { return uint64_t(std::chrono::duration_cast<st
 
 class Threaded final : public Backend {
 public:
-    explicit Threaded(std::unique_ptr<Backend> inner) : inner_(std::move(inner)), ranges_(StateRanges()) {
+    // live: inner follows the renderer setting; renderer: the one inner is
+    Threaded(std::unique_ptr<Backend> inner, bool live, app::Renderer renderer)
+        : inner_(std::move(inner)), live_(live), renderer_(renderer), ranges_(StateRanges()) {
         ring_ = mem::AllocSystem(kHeaderRing, 64);
         cur_ = NewBatch();
         std::thread([this] { Run(); }).detach();
@@ -116,7 +119,11 @@ public:
         if (!done_cv_.wait_for(lock, std::chrono::milliseconds(500), [&] { return exited_; })) (void)inner_.release();
     }
 
-    bool Init(uint32_t width, uint32_t height) override { return inner_->Init(width, height); }
+    bool Init(uint32_t width, uint32_t height) override {
+        width_ = width;
+        height_ = height;
+        return inner_->Init(width, height);
+    }
 
     void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) override {
         auto t = Clock::now();
@@ -196,6 +203,7 @@ public:
         if (presents_) inner_->WaitGpuFrame(presents_ - 1);
         presents_++;
         last_present_ = id;
+        if (live_ && Renderer(app::Get().renderer) != renderer_) SwapRenderer();
     }
 
     void Sync(uint32_t data, uint32_t) override { ReadBack(data, false); }
@@ -217,6 +225,7 @@ public:
     }
 
     void SetGamma(const uint8_t* ramp) override {
+        ramp_.assign(ramp, ramp + 768);
         Cmd c{Op::Gamma};
         c.data = Put(ramp, 768);
         cur_->cmds.push_back(c);
@@ -242,6 +251,35 @@ public:
     }
 
 private:
+    // on the title's thread with the render thread idle: the title's own calls to inner_ (DeliverLate) are on this
+    // thread too
+    void SwapRenderer() {
+        app::Renderer want = Renderer(app::Get().renderer);
+        app::Renderer was = renderer_;
+        Wait(Submit(), WaitFor::Flush, nullptr);
+        LOGR("Renderer: %s to %s", app::RendererName(was), app::RendererName(want));
+        // the old swap chain lets go of the window before the new one takes it
+        inner_.reset();
+        inner_ = CreateRenderer(want);
+        if (!inner_->Init(width_, height_)) {
+            LOGE("Renderer: %s could not be started, back to %s", app::RendererName(want), app::RendererName(was));
+            inner_.reset();
+            inner_ = CreateRenderer(was);
+            if (!inner_->Init(width_, height_)) LOGE("Renderer: %s could not be started again", app::RendererName(was));
+            want = was;
+            app::Get().renderer = was;
+            app::Save();
+        }
+        renderer_ = want;
+        Restarted();
+    }
+
+    // the new renderer starts without the old one's targets: nothing it holds is newer than guest memory
+    void Restarted() {
+        if (!ramp_.empty()) inner_->SetGamma(ramp_.data());
+        written_.clear();
+    }
+
     Batch* NewBatch() {
         Batch* b;
         {
@@ -476,6 +514,11 @@ private:
     }
 
     std::unique_ptr<Backend> inner_;
+    bool live_;
+    app::Renderer renderer_;
+    // the guest size Init had, for a renderer swapped in
+    uint32_t width_ = 0;
+    uint32_t height_ = 0;
     std::vector<Range> ranges_;
 
     // the title's thread
@@ -485,6 +528,7 @@ private:
         uint8_t bytes[kHeaderBytes];
     };
     std::unordered_map<uint32_t, HeaderCopy> headers_;
+    std::vector<uint8_t> ramp_;  // the game's last gamma ramp, given again to a swapped in renderer
     // the last few lookups, in front of the maps (their elements stay put)
     template <typename T>
     struct Recent {
@@ -516,6 +560,12 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Backend> CreateThreadedBackend(std::unique_ptr<Backend> inner) { return std::make_unique<Threaded>(std::move(inner)); }
+std::unique_ptr<Backend> CreateThreadedBackend(std::unique_ptr<Backend> inner) {
+    return std::make_unique<Threaded>(std::move(inner), false, app::Renderer::D3D12);
+}
+
+std::unique_ptr<Backend> CreateThreadedBackend(std::unique_ptr<Backend> inner, app::Renderer renderer) {
+    return std::make_unique<Threaded>(std::move(inner), true, renderer);
+}
 
 }  // namespace gpu

@@ -278,8 +278,9 @@ void SetFrameBuffers(const char* caller, uint32_t pp) {
     if (!g_backend) {
         app::Renderer renderer = gpu::Renderer(app::Get().renderer);
         g_backend = gpu::CreateRenderer(renderer);
+        // the threaded backend keeps the size for a renderer swapped in later
+        if (kRenderThread) g_backend = gpu::CreateThreadedBackend(std::move(g_backend), renderer);
         if (!g_backend->Init(w, h)) LOGE("d3d: %s init failed", app::RendererName(renderer));
-        if (kRenderThread) g_backend = gpu::CreateThreadedBackend(std::move(g_backend));
     }
     g_state.viewport = {0, 0, w, h, 0.0f, 1.0f};
     SetDev(kDevRenderTarget, g_buffers[1]);
