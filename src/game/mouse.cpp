@@ -14,6 +14,7 @@ using kernel::G;
 
 constexpr uint32_t kPlayerState = 0xD2;  // u16; 8 to 12 and 16 have no look, 0xB7610 leaves them
 constexpr uint16_t kHanging = 6;         // on a cable; 0xAFB50 turns Bond round if his yaw is 0.0002 off the cable's
+constexpr uint16_t kLedge = 7;           // 0xAEFD0 sets his yaw to the ledge's every frame, then the turn adds on
 constexpr uint16_t kZipline = 15;        // 0xB0180 slides him down it, facing as he got on (0xAF5A0)
 constexpr uint32_t kPlayerWeapon = 0xB8;
 constexpr uint32_t kWeaponFlags = 0x50;  // bit 0 set by the manual aim button, 0xBA8F0
@@ -90,8 +91,8 @@ float g_steer_dy = 0.0f;
 
 bool Looks(uint16_t state) { return state < 8 || (state > 12 && state != 16); }
 
-// the sticks never turn Bond on a cable or a zipline, only look up and down
-bool Turns(uint16_t state) { return state != kHanging && state != kZipline; }
+// the sticks never turn Bond on a cable, a ledge or a zipline, only look up and down
+bool Turns(uint16_t state) { return state != kHanging && state != kLedge && state != kZipline; }
 
 bool ManualAim(uint32_t player) {
     return G<uint8_t>(kernel::R32(player + kPlayerWeapon) + kWeaponFlags) & kManualAim;
