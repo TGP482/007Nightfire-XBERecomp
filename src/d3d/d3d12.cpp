@@ -4651,4 +4651,18 @@ void D3D12Backend::SetGamma(const uint8_t* ramp) {
 
 std::unique_ptr<Backend> CreateBackend() { return std::make_unique<D3D12Backend>(); }
 
+bool D3D12Supported() {
+    ComPtr<IDXGIFactory6> f6;
+    ComPtr<IDXGIAdapter1> adapter;
+    if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&f6)))) return false;
+    // the adapter the renderer asks for first: the dedicated GPU on hybrid laptops
+    HRESULT found = f6->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter));
+    if (FAILED(found)) return false;
+    DXGI_ADAPTER_DESC1 ad{};
+    adapter->GetDesc1(&ad);
+    if (ad.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) return false;
+    // no device out: the runtime only checks
+    return SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), nullptr));
+}
+
 }  // namespace gpu
