@@ -77,6 +77,13 @@ constexpr uint32_t kObjectData = 0xBC;
 constexpr uint32_t kTurretPitch = 0x5C;
 constexpr uint32_t kTurretYaw = 0x60;
 
+// a Phoenix Ronin set down (0x9AA90): state 7 while its owner aims it by remote (0x9A790), and its aim in radians,
+// right lower and down higher, as the look stick moves it
+constexpr uint16_t kRoninAimed = 7;
+constexpr uint32_t kRoninOwner = 0xA8;
+constexpr uint32_t kRoninPitch = 0x84;
+constexpr uint32_t kRoninYaw = 0x88;
+
 // mouse counts the player's look took while it had no look, for what the player steers
 float g_steer_dx = 0.0f;
 float g_steer_dy = 0.0f;
@@ -257,6 +264,24 @@ X86_FUNC(sub_00027FC0) {
         G<float>(data + kTurretPitch) += dy * kRadiansPerCount;
     }
     __imp__sub_00027FC0(ctx, base);
+}
+
+// a Phoenix Ronin's frame (Ronin): the mouse aims it beside the sticks, before the frame clamps the aim
+X86_EXTERN_FUNC(__imp__sub_0009AA90);
+X86_FUNC(sub_0009AA90) {
+    uint32_t ronin = kernel::R32(ctx.esp + 4);
+    uint32_t data = kernel::R32(ronin + kObjectData);
+    uint32_t owner = kernel::R32(data + kRoninOwner);
+    bool aimed = owner && G<uint16_t>(ronin + kObjectState) == kRoninAimed;
+    uint32_t controller = aimed ? kernel::R32(owner + kPlayerController) : 0;
+    if (controller && G<int8_t>(controller + kControllerPlayer) == input::KeyboardPlayer()) {
+        float across = 0.0f;
+        float up_down = 0.0f;
+        Steer(across, up_down);
+        G<float>(data + kRoninYaw) -= across;
+        G<float>(data + kRoninPitch) += up_down;
+    }
+    __imp__sub_0009AA90(ctx, base);
 }
 
 // at 0x23838 in a guided missile's flight (the missile in edi): the mouse turns it beside the sticks
