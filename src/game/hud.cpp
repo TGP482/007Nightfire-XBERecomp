@@ -5,6 +5,7 @@
 #include <cmath>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "common/aspect.h"
 #include "common/options.h"
@@ -17,7 +18,8 @@
 // of the view stays there and its other side goes where a centered sprite's would, so a full-screen overlay built
 // from pieces still covers the view. Markers the HUD places on the world through the view's projection (0xDB230),
 // which already fits the wide view, are moved out as far as their panel's placement brings them in, so only their
-// width narrows. The grapple's icon is one, placed by the ammo panel on the right.
+// width narrows. The grapple's icon is one, placed by the ammo panel on the right; near a side of the view it is no
+// overlay piece, so it keeps its shape there.
 
 namespace {
 
@@ -96,6 +98,7 @@ struct Panel {
 };
 constexpr uint32_t kHealthRing = 0x17FDE8;
 constexpr uint32_t kActionIcon = 18;  // the ring's item 0xB2B50 shows at the top right: grapple, hang...
+constexpr uint32_t kGrappleMarker = 7;  // the ammo panel's item 0xB1F90 puts on the nearest grapple point
 constexpr Panel kPanels[] = {{kHealthRing, kLeft},  // health ring
                              {0x17F930, kRight},  // ammo
                              {0x180FBC, kRight},  // ammo, multiplayer
@@ -113,13 +116,20 @@ bool g_film = false;  // the film player's frame draws
 bool g_side_bars = false;  // DrawSideBars draws
 bool g_film_43 = false;  // the film playing stays 4:3: a menu page's background, the EA logo or the ending
 float g_anchor = kCenter;
+bool g_marker = false;  // the run of items is placed on the world
 std::mutex g_lock;
 std::unordered_map<uint32_t, float> g_anchors;  // 2D item -> its panel's anchor
+std::unordered_set<uint32_t> g_markers;  // 2D items placed on the world
 
 float AnchorOf(uint32_t item) {
     std::lock_guard<std::mutex> lock(g_lock);
     auto it = g_anchors.find(item);
     return it == g_anchors.end() ? kCenter : it->second;
+}
+
+bool IsMarker(uint32_t item) {
+    std::lock_guard<std::mutex> lock(g_lock);
+    return g_markers.contains(item);
 }
 
 float AnchorAt(uint32_t records, int32_t count) {
@@ -142,6 +152,13 @@ float AnchorAt(uint32_t records, int32_t count) {
 float Placed(float x, float anchor, float left, float right) {
     float share = game::NarrowShare();
     return left + (x - left) * share + anchor * (right - left) * (1 - share);
+}
+
+// both sides by the anchor, so the sprite keeps its shape
+void PlaceBoth(float& x, float& w, float anchor, float left, float right) {
+    float end = Placed(x + w, anchor, left, right);
+    x = Placed(x, anchor, left, right);
+    w = end - x;
 }
 
 // a side on a side of the view stays there, and the other goes where a centered sprite's would
@@ -265,7 +282,15 @@ X86_EXTERN_FUNC(__imp__sub_000B4330);
 X86_FUNC(sub_000B4330) { PlaceMarkers(ctx, base, __imp__sub_000B4330, kCenter); }
 
 X86_EXTERN_FUNC(__imp__sub_000B1F90);
-X86_FUNC(sub_000B1F90) { PlaceMarkers(ctx, base, __imp__sub_000B1F90, kRight); }
+X86_FUNC(sub_000B1F90) {
+    uint32_t slot = kernel::R32(ctx.esp + 8);
+    PlaceMarkers(ctx, base, __imp__sub_000B1F90, kRight);
+    uint32_t items = slot ? kernel::R32(slot + kSlotItems) : 0;
+    uint32_t marker = items ? kernel::R32(items + kGrappleMarker * 4) : 0;
+    if (!marker) return;
+    std::lock_guard<std::mutex> lock(g_lock);
+    g_markers.insert(marker);
+}
 
 // a film starts, cdecl (film, loops, volume)
 X86_EXTERN_FUNC(__imp__sub_000DCCD0);
@@ -323,6 +348,7 @@ X86_FUNC(sub_000CEC90) {
     __imp__sub_000CEC90(ctx, base);
     std::lock_guard<std::mutex> lock(g_lock);
     g_anchors.erase(ctx.eax);
+    g_markers.erase(ctx.eax);
 }
 
 X86_EXTERN_FUNC(__imp__sub_000D9410);
@@ -343,9 +369,15 @@ X86_FUNC(sub_000D9410) {
     uint32_t ret = kernel::R32(ctx.esp);
     g_view = args[kArgView];
     for (uint32_t i = first; i < end;) {
-        float anchor = AnchorOf(kernel::R32(args[kArgItems] + i * 4));
+        uint32_t item = kernel::R32(args[kArgItems] + i * 4);
+        float anchor = AnchorOf(item);
+        bool marker = IsMarker(item);
         uint32_t next = i + 1;
-        while (anchor != kAuto && next < end && AnchorOf(kernel::R32(args[kArgItems] + next * 4)) == anchor) next++;
+        while (anchor != kAuto && next < end) {
+            uint32_t other = kernel::R32(args[kArgItems] + next * 4);
+            if (AnchorOf(other) != anchor || IsMarker(other) != marker) break;
+            next++;
+        }
         if (i != first) {
             ctx.esp -= 4;  // the previous call's ret took the return address
             kernel::W32(ctx.esp, ret);
@@ -354,10 +386,12 @@ X86_FUNC(sub_000D9410) {
         args[kArgEnd] = next;
         for (uint32_t a = 0; a < kLayerArgs; a++) kernel::W32(ctx.esp + 4 + a * 4, args[a]);
         g_anchor = anchor;
+        g_marker = marker;
         __imp__sub_000D9410(ctx, base);
         i = next;
     }
     g_view = 0;
+    g_marker = false;
 }
 
 // an auto item takes its side from the first sprites it flushes; the sprites' animated textures read their own clock
@@ -389,13 +423,15 @@ X86_FUNC(sub_000E6790) {
     float& w = kernel::G<float>(ctx.esp + kSpriteW);
     float& u = kernel::G<float>(ctx.esp + kSpriteU);
     float& uw = kernel::G<float>(ctx.esp + kSpriteUw);
+    if (g_marker) {
+        PlaceBoth(x, w, g_anchor, left, right);
+        return __imp__sub_000E6790(ctx, base);
+    }
     bool at_left = x <= left + kSlack;
     bool at_right = x + w >= right - kSlack;
     // the menus stay 4:3, so a picture at one side of the frame narrows with the rest
     if (at_left != at_right && g_view == kernel::R32(kViews + kMenuView * 4)) {
-        float end = Placed(x + w, kCenter, left, right);
-        x = Placed(x, kCenter, left, right);
-        w = end - x;
+        PlaceBoth(x, w, kCenter, left, right);
         return __imp__sub_000E6790(ctx, base);
     }
     // a picture from one side past the middle (a band whose ring frames another picture): split there, so the
