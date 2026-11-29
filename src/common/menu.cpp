@@ -305,22 +305,35 @@ std::string StepHdrOutput(Settings&, int step) {
     return OnOff(on);
 }
 
-// in menu order; Direct3D 12 only where the GPU has it
-constexpr app::Renderer kRendererOrder[] = {app::Renderer::D3D12, app::Renderer::D3D11};
-const char* const kRendererNames[] = {"DIRECTX 12", "DIRECTX 11"};
+// in menu order
+constexpr app::Renderer kRendererOrder[] = {app::Renderer::D3D12, app::Renderer::D3D11, app::Renderer::Vulkan};
+const char* const kRendererNames[] = {"DIRECTX 12", "DIRECTX 11", "VULKAN"};
+
+// Direct3D 12 and Vulkan only where the GPU has them
+bool RendererSupported(app::Renderer r) {
+    if (r == app::Renderer::D3D12) return gpu::D3D12Supported();
+    if (r == app::Renderer::Vulkan) return gpu::VulkanSupported();
+    return true;
+}
 
 // a step swaps the renderer at the next frame
 std::string StepRenderer(Settings& s, int step) {
-    static const int first = gpu::D3D12Supported() ? 0 : 1;
-    const int count = int(std::size(kRendererOrder)) - first;
+    static const std::vector<int> rows = [] {
+        std::vector<int> supported;
+        for (int i = 0; i < int(std::size(kRendererOrder)); i++) {
+            if (RendererSupported(kRendererOrder[i])) supported.push_back(i);
+        }
+        return supported;
+    }();
     app::Renderer now = gpu::Renderer(s.renderer);
-    auto at = std::find(std::begin(kRendererOrder) + first, std::end(kRendererOrder), now);
-    int i = std::min(int(at - std::begin(kRendererOrder)) - first, count - 1);
+    auto shown = [&](int row) { return kRendererOrder[row] == now; };
+    auto at = std::find_if(rows.begin(), rows.end(), shown);
+    int i = std::min(int(at - rows.begin()), int(rows.size()) - 1);
     if (step) {
-        i = StepIndex(i, step, count);
-        s.renderer = kRendererOrder[first + i];
+        i = StepIndex(i, step, int(rows.size()));
+        s.renderer = kRendererOrder[rows[i]];
     }
-    return kRendererNames[first + i];
+    return kRendererNames[rows[i]];
 }
 
 std::string StepMaxFps(Settings& s, int step) {

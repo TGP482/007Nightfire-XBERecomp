@@ -101,7 +101,7 @@ uint64_t Ns(Clock::time_point t) { return uint64_t(std::chrono::duration_cast<st
 
 class Threaded final : public Backend {
 public:
-    // live: inner follows the renderer setting and falls back to the other; renderer: the one inner is
+    // live: inner follows the renderer setting and falls back to the others; renderer: the one inner is
     Threaded(std::unique_ptr<Backend> inner, bool live, app::Renderer renderer)
         : inner_(std::move(inner)), live_(live), renderer_(renderer), ranges_(StateRanges()) {
         ring_ = mem::AllocSystem(kHeaderRing, 64);
@@ -284,7 +284,7 @@ private:
 
     // the first renderer in order that starts, skip aside; the settings keep it
     bool StartOther(app::Renderer skip) {
-        for (app::Renderer r : {app::Renderer::D3D12, app::Renderer::D3D11}) {
+        for (app::Renderer r : {app::Renderer::D3D12, app::Renderer::D3D11, app::Renderer::Vulkan}) {
             if (r == skip) continue;
             inner_.reset();
             inner_ = CreateRenderer(r);
@@ -301,7 +301,7 @@ private:
         return false;
     }
 
-    // the same renderer again only when the other does not start
+    // the same renderer again only when none of the others starts
     void Recover() {
         app::Renderer lost = renderer_;
         LOGE("Renderer: %s lost the GPU", app::RendererName(lost));
