@@ -184,6 +184,7 @@ struct Target : TargetBase {
     ComPtr<ID3D11RenderTargetView> rtv;
     ComPtr<ID3D11DepthStencilView> dsv;
     ComPtr<ID3D11ShaderResourceView> srv;
+    ComPtr<ID3D11ShaderResourceView> stencil;  // a depth target's stencil, made when ambient occlusion reads it
     uint32_t samples = 1;
     // single sample copy draws read: of the target being drawn to, or a multisampled one resolved
     ComPtr<ID3D11Texture2D> fb;
@@ -380,6 +381,32 @@ private:
     void DeliverReports();
     void WaitIdle();
 
+    // ambient occlusion: a pass's shader entry, target and what it reads; depth: the scene's, read by the first
+    // pass; src: the pass before; multiply: onto the scene
+    struct AoPass {
+        const char* entry;
+        ID3D11RenderTargetView* rtv;
+        bool multiply = false;
+        Target* depth = nullptr;
+        ID3D11ShaderResourceView* src = nullptr;
+        float step_x = 0;
+        float step_y = 0;
+    };
+    // what the passes share: kAoHlsl's constants, the scene rectangle and viewport, the depth's sample count
+    struct AoFrame {
+        float c[20];
+        D3D11_RECT rect;
+        D3D11_VIEWPORT vp;
+        uint32_t depth_samples;
+        bool gtao;
+    };
+    // Occlusion, in order, each callee right after its caller
+    void Occlusion(const State& s, const float p[kOcclusionParams]);
+    bool EnsureAoTargets(uint32_t w, uint32_t h);
+    void DrawOcclusionPasses(Target& rt, Target& ds, const AoFrame& f);
+    bool DrawAoPass(const AoFrame& f, const AoPass& pass);
+    ID3D11ShaderResourceView* StencilView(Target& t);
+
     // Clear's arguments past the state
     struct ClearArgs {
         uint32_t count;
@@ -481,6 +508,7 @@ private:
     ComPtr<ID3D11DepthStencilState> clear_depth_[4];  // by kClearZ | kClearStencil
     ComPtr<ID3D11BlendState> over_blend_;
     ComPtr<ID3D11BlendState> no_colour_;
+    ComPtr<ID3D11BlendState> multiply_blend_;  // ambient occlusion onto the scene
     ComPtr<ID3D11SamplerState> blit_samplers_[4];  // linear at slot 0, point at 1 to 3
     std::unordered_map<uint64_t, Pass> passes_;
     ComPtr<ID3D11Query> idle_;  // Flush waits for it
@@ -511,6 +539,10 @@ private:
     uint32_t msaa_set_ = 0;  // game::Options::msaa they came from
     bool wide_box_ = false;  // draws between the game's 16:9 box marks
     float wide_box_side_ = kBoxMiddle;
+    bool characters_ = false;  // draws between the game's character marks
+    PassTarget ao_[2];         // occlusion, then blurred across
+    uint32_t ao_w_ = 0;
+    uint32_t ao_h_ = 0;
 
     ComPtr<ID3D11Texture2D> lut_;
     ComPtr<ID3D11ShaderResourceView> lut_srv_;
@@ -702,6 +734,14 @@ void D3D11Backend::CreatePassStates() {
     D3D11_BLEND_DESC none = OpaqueBlendDesc();
     none.RenderTarget[0].RenderTargetWriteMask = 0;
     dev_->CreateBlendState(&none, &no_colour_);
+    // the alpha the game's blends read stays
+    D3D11_BLEND_DESC mul = OpaqueBlendDesc();
+    auto& m = mul.RenderTarget[0];
+    m.BlendEnable = TRUE;
+    m.SrcBlend = m.SrcBlendAlpha = D3D11_BLEND_ZERO;
+    m.DestBlend = D3D11_BLEND_SRC_COLOR;
+    m.DestBlendAlpha = D3D11_BLEND_ONE;
+    dev_->CreateBlendState(&mul, &multiply_blend_);
     for (int i = 0; i < 4; i++) {
         D3D11_SAMPLER_DESC sd{};
         sd.Filter = i == 0 ? D3D11_FILTER_MIN_MAG_MIP_LINEAR : D3D11_FILTER_MIN_MAG_MIP_POINT;
@@ -1397,7 +1437,10 @@ void D3D11Backend::BuildPipelineKey(const State& s, const Assembled& a, uint64_t
     k.rtfmt = bound_rt_ ? bound_rt_->fmt : 0;
     k.samples = bound_rt_ ? bound_rt_->samples : bound_ds_->samples;
     KeyBlend(s, k);
-    if (k.has_ds) KeyDepthStencil(s, a, bound_ds_, k);
+    if (k.has_ds) {
+        KeyDepthStencil(s, a, bound_ds_, k);
+        if (MarksCharacters(k, bound_ds_, guest_w_, guest_h_)) KeyCharacterMark(k);
+    }
     KeyRasterizer(s, a, k);
 }
 
@@ -1489,7 +1532,9 @@ void D3D11Backend::ApplyStates(const State& s, const PsoKey& k) {
     float factor[4];
     Color(SimpleState(s, kMBlendColor), factor);
     ctx_->OMSetBlendState(st.blend.Get(), factor, 0xFFFFFFFF);
-    ctx_->OMSetDepthStencilState(st.depth.Get(), SimpleState(s, kMStencilRef) & 0xFF);
+    uint32_t ref = SimpleState(s, kMStencilRef) & 0xFF;
+    if (k.ao_mark) ref = characters_ ? kAoCharacterBit : 0;
+    ctx_->OMSetDepthStencilState(st.depth.Get(), ref);
     ctx_->RSSetState(st.raster.Get());
 }
 
@@ -1832,8 +1877,15 @@ void D3D11Backend::ClearRects(Target& t, const ClearArgs& c, const float col[4],
 
 void D3D11Backend::Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags, uint32_t color, float z,
                          uint32_t stencil) {
-    // ambient occlusion and its character marks: not drawn by this renderer yet
-    if (flags == kClearOcclusion || flags == kClearCharacters) return;
+    if (flags == kClearOcclusion && count == kOcclusionRects && rects) {
+        float p[kOcclusionParams];
+        std::memcpy(p, rects, sizeof(p));
+        return Occlusion(s, p);
+    }
+    if (flags == kClearCharacters) {
+        characters_ = stencil != 0;
+        return;
+    }
     if (flags == kClearWideBox) {
         wide_box_ = stencil != 0;
         wide_box_side_ = std::bit_cast<float>(color);
@@ -1847,6 +1899,108 @@ void D3D11Backend::Clear(const State& s, uint32_t count, const uint8_t* rects, u
     for (Target* t : {rt, ds}) {
         if (t) ClearTarget(*t, s, c, rs);
     }
+}
+
+// the two targets at the scene's size
+bool D3D11Backend::EnsureAoTargets(uint32_t w, uint32_t h) {
+    if (ao_[1].srv && ao_w_ == w && ao_h_ == h) return true;
+    ao_w_ = ao_h_ = 0;
+    for (PassTarget& t : ao_) {
+        if (!CreatePassTarget(t, kAoFormat, w, h)) return false;
+    }
+    ao_w_ = w;
+    ao_h_ = h;
+    return true;
+}
+
+// the stencil of a depth target as a view of its own, made on first use
+ID3D11ShaderResourceView* D3D11Backend::StencilView(Target& t) {
+    if (t.stencil) return t.stencil.Get();
+    D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+    sv.Format = kAoViewFormats[kAoStencilView];
+    if (t.samples > 1) {
+        sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS;
+    } else {
+        sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sv.Texture2D.MipLevels = 1;
+    }
+    dev_->CreateShaderResourceView(t.res.Get(), &sv, &t.stencil);
+    return t.stencil.Get();
+}
+
+// false when its shaders can't be made; the target goes on first, so no view it reads is unbound for it
+bool D3D11Backend::DrawAoPass(const AoFrame& f, const AoPass& pass) {
+    static const std::string ms_hlsl = std::string("#define MS 1\n") + kAoHlsl;
+    bool ms = pass.depth && f.depth_samples > 1;
+    const char* hlsl = ms ? ms_hlsl.c_str() : kAoHlsl;
+    uint64_t source_seed = uint64_t(reinterpret_cast<uintptr_t>(hlsl));
+    const Pass* shaders = EnsurePass(Hash(pass.entry, std::strlen(pass.entry), source_seed), hlsl, "vs", pass.entry);
+    if (!shaders) return false;
+    ctx_->OMSetRenderTargets(1, &pass.rtv, nullptr);
+    ID3D11ShaderResourceView* depth = pass.depth ? pass.depth->srv.Get() : nullptr;
+    ID3D11ShaderResourceView* stencil = pass.depth ? StencilView(*pass.depth) : nullptr;
+    ID3D11ShaderResourceView* views[4] = {depth, pass.src, stencil, nullptr};
+    ctx_->PSSetShaderResources(0, 4, views);
+    float c[20];
+    std::memcpy(c, f.c, sizeof(c));
+    // kAoHlsl's opt.zw: this pass's blur step
+    c[14] = pass.step_x;
+    c[15] = pass.step_y;
+    BindPass(*shaders, c, sizeof(c));
+    if (pass.multiply) ctx_->OMSetBlendState(multiply_blend_.Get(), nullptr, 0xFFFFFFFF);
+    ctx_->RSSetViewports(1, &f.vp);
+    ctx_->RSSetScissorRects(1, &f.rect);
+    ctx_->Draw(3, 0);
+    return true;
+}
+
+// occlusion from ds's depth, blurred across, then blurred down and multiplied into rt
+void D3D11Backend::DrawOcclusionPasses(Target& rt, Target& ds, const AoFrame& f) {
+    bound_rt_ = bound_ds_ = nullptr;
+    const char* entry = f.gtao ? "gtao" : "occlusion";
+    AoPass occlusion{.entry = entry, .rtv = ao_[0].rtv.Get(), .depth = &ds};
+    if (!DrawAoPass(f, occlusion)) return;
+    AoPass blur{.entry = "occlusion_blur", .rtv = ao_[1].rtv.Get(), .src = ao_[0].srv.Get(), .step_x = 1};
+    if (!DrawAoPass(f, blur)) return;
+    AoPass apply{.entry = "occlusion_apply", .rtv = rt.rtv.Get(), .multiply = true, .src = ao_[1].srv.Get(),
+                 .step_y = 1};
+    DrawAoPass(f, apply);
+    rt.drawn = true;
+    rt.resolved = false;
+}
+
+void D3D11Backend::Occlusion(const State& s, const float p[kOcclusionParams]) {
+    Target* rt = FindTarget(s.rt, false);
+    Target* ds = FindTarget(s.zs, true);
+    // the frame's own scene only, views drawn to smaller targets are left
+    if (!rt || !ds || rt->gw != guest_w_ || rt->gh != guest_h_ || ds->w != rt->w || ds->h != rt->h ||
+        ds->samples != rt->samples) {
+        return;
+    }
+    const auto& v = s.viewport;
+    float zr = v.max_z - v.min_z;
+    D3D11_RECT rect = ScaledViewportRect(v, *rt);
+    if (rect.right <= rect.left || rect.bottom <= rect.top || zr <= 0) return;
+    if (!EnsureAoTargets(rt->w, rt->h)) return;
+    float rect_w = float(rect.right - rect.left);
+    float rect_h = float(rect.bottom - rect.top);
+    // kAoHlsl's proj, zp, vp, opt and fog; each pass sets its blur step in opt.zw
+    // a w buffer's view z from reversed depth d: [10] times the clip w, far * scale / (d + scale)
+    float w_scale = 0;
+    float w_view = 0;
+    if (s.rs[kRsZEnable] == kZUseW) {
+        WRange r = DrawWRange(s, true);
+        w_scale = r.near_w / (r.far_w - r.near_w);
+        w_view = w_scale * r.far_w * p[10];
+    }
+    AoFrame f{.c = {p[0], p[1], p[2], p[3], p[4] * zr, v.min_z + p[5] * zr, w_scale, w_view,
+                    float(rect.left), float(rect.top), rect_w, rect_h, kAoRadius, kAoMaxSpan * rect_h, 0, 0,
+                    p[6], p[7], p[8], 0},
+              .rect = rect,
+              .vp = {0, 0, float(rt->w), float(rt->h), 0, 1},
+              .depth_samples = ds->samples,
+              .gtao = p[9] != 0};
+    DrawOcclusionPasses(*rt, *ds, f);
 }
 
 // one Blit per rect: for formats that differ, or the samples of a multisampled target
