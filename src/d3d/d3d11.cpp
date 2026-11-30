@@ -2027,9 +2027,11 @@ void D3D11Backend::Clear(const State& s, uint32_t count, const uint8_t* rects, u
         return;
     }
     if (flags == kClearSceneView && count == kSceneViewRects && rects) {
+        // a view drawn into a texture is no part of the scene
+        const Target* rt = FindTarget(s.rt, false);
         SceneView v;
         std::memcpy(&v, rects, sizeof(v));
-        taa_frame_.View(v, s.viewport, presents_);
+        if (rt && SceneTarget(*rt)) taa_frame_.View(v, s.viewport, presents_);
         return;
     }
     if (flags == kClearSceneEnd) return SceneEnd(s);

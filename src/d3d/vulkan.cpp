@@ -104,6 +104,7 @@ VkFormat Vk(DXGI_FORMAT f) {
         case DXGI_FORMAT_R16G16_SINT: return VK_FORMAT_R16G16_SINT;
         case DXGI_FORMAT_R16G16B16A16_SINT: return VK_FORMAT_R16G16B16A16_SINT;
         case DXGI_FORMAT_R16G16_FLOAT: return VK_FORMAT_R16G16_SFLOAT;
+        case DXGI_FORMAT_R16G16B16A16_FLOAT: return VK_FORMAT_R16G16B16A16_SFLOAT;
         case DXGI_FORMAT_R10G10B10A2_UNORM: return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
         default: return VK_FORMAT_UNDEFINED;
     }
@@ -2956,9 +2957,11 @@ void VulkanBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, 
         return;
     }
     if (flags == kClearSceneView && count == kSceneViewRects && rects) {
+        // a view drawn into a texture is no part of the scene
+        const Target* rt = FindTarget(s.rt, false);
         SceneView v;
         std::memcpy(&v, rects, sizeof(v));
-        taa_frame_.View(v, s.viewport, presents_);
+        if (rt && SceneTarget(*rt)) taa_frame_.View(v, s.viewport, presents_);
         return;
     }
     if (flags == kClearSceneEnd) return SceneEnd(s);

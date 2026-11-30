@@ -12,7 +12,6 @@ using kernel::R32;
 
 constexpr uint32_t kViewCamera = 0x18;  // of the view, in esi at 0x97042
 // camera, as 0xE4BE0 makes it current: D3DX's row layout, a world point's clip position is point * view * projection
-constexpr uint32_t kCameraTexture = 0x28;  // what it draws into, 0 for the screen
 constexpr uint32_t kCameraProjection = 0x40;
 constexpr uint32_t kCameraView = 0x80;
 constexpr uint32_t kMatrixRows = 4;
@@ -41,7 +40,7 @@ void EndScene() {
 // at 0x97042, once the view's camera is current; the view in esi
 void DrivingSceneView(X86Context& ctx, uint8_t*) {
     uint32_t camera = R32(ctx.esi + kViewCamera);
-    if (!game::Opt().taa || !camera || R32(camera + kCameraTexture)) return;
+    if (!game::Opt().taa || !camera) return;
     gpu::SceneView v{};
     ReadTransposed(camera + kCameraProjection, v.projection);
     ReadTransposed(camera + kCameraView, v.camera);
