@@ -72,7 +72,8 @@ bool Message(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* resu
     switch (msg) {
         case WM_CREATE:
             UpdateSplashMonitor();
-            UpdateWindowMonitor(hwnd);
+            // relaunched, it opens where the previous instance's window was
+            if (!app::HandingOver()) UpdateWindowMonitor(hwnd);
             return false;
         case kHostApplyDisplay:
             UpdateWindowMonitor(hwnd);
