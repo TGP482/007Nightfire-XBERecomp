@@ -59,6 +59,7 @@ struct Capture {
     bool pad = false;  // a controller row, which a controller button binds
     bool armed = false;
     int done_frame = 0;  // frame of the last bind, the key that bound must not start another
+    std::atomic<bool> held{false};  // the key or button that ended it is still down
 };
 Capture g_capture;
 int g_hovered_box = -1;  // the box under the mouse or focused with a key in it, this frame
@@ -1184,6 +1185,7 @@ void StartCapture(int action, int slot, bool pad = false) {
 
 void EndCapture() {
     CancelCapture();
+    g_capture.held = true;
     g_capture.done_frame = ImGui::GetFrameCount();
 }
 
@@ -1199,6 +1201,7 @@ const char* CapturePrompt() { return g_capture.pad ? "PRESS A BUTTON" : "PRESS A
 
 // Escape cancels, any other bindable key or mouse button binds; a controller row takes a controller button instead
 void PollCapture() {
+    if (g_capture.held && input::PressedKey() == 0 && input::PressedPadButton() < 0) g_capture.held = false;
     if (!Capturing()) return;
     int vk = input::PressedKey();
     int button = g_capture.pad ? input::PressedPadButton() : -1;
@@ -1502,6 +1505,8 @@ bool MenuOpen() { return g_open.load(std::memory_order_relaxed); }
 bool Capturing() { return g_capture.action >= 0; }
 
 bool CapturingPad() { return Capturing() && g_capture.pad; }
+
+bool BindingHeld() { return Capturing() || g_capture.held; }
 
 void RefreshCursor() {
     void* hwnd = Window();

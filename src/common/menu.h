@@ -8,6 +8,7 @@ namespace app {
 bool MenuOpen();
 bool Capturing();  // a key binding waits for a key
 bool CapturingPad();  // the binding waits for a controller button
+bool BindingHeld();  // a binding waits, or the key or button that ended it is still down
 void ToggleMenu();
 void ToggleTextureReplacement();  // the bind's: flips and saves the setting
 void RefreshCursor();  // Windows asks for the cursor only when the mouse moves

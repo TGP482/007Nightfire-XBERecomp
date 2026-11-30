@@ -382,7 +382,7 @@ void Cancel(X86Context& ctx) {
 
 // a message on the RECOMP page; every one stops there, the stock pages' handling has nothing for it
 void TakeRecompMessage(X86Context& ctx, uint32_t menu, uint32_t message) {
-    if (app::Capturing()) return;
+    if (app::BindingHeld()) return;
     if (message == kUp || message == kDown) MoveLine(ctx, message == kUp ? -1 : 1);
     if (message == kLeft || message == kRight) Sideways(ctx, menu, message == kLeft ? -1 : 1);
     if (message == kAccept) Accept(ctx);

@@ -423,7 +423,7 @@ void OpenTab(X86Context& ctx, uint32_t player, uint32_t page) {
 void PlayStep(X86Context& ctx, int step) { kernel::CallGuest(ctx, kPlaySound, {step < 0 ? kSoundLower : kSoundHigher}); }
 
 void Press(X86Context& ctx, uint32_t player) {
-    if (g_tab.pressed_frame == g_tab.frame || app::Capturing()) return;
+    if (g_tab.pressed_frame == g_tab.frame || app::BindingHeld()) return;
     g_tab.pressed_frame = g_tab.frame;
     int line = int(SendToList(ctx, player, kSelectedRow));
     Pressed pressed = g_tab.pages.Press(line);
@@ -434,7 +434,7 @@ void Press(X86Context& ctx, uint32_t player) {
 // B goes a level up; false on the categories, where it does what it always did
 bool BackOut(X86Context& ctx, uint32_t player) {
     if (!g_tab.shown || g_tab.pages.level() == Level::Categories) return false;
-    if (!app::Capturing() && g_tab.pages.Back()) ApplyLevel(ctx, player);
+    if (!app::BindingHeld() && g_tab.pages.Back()) ApplyLevel(ctx, player);
     return true;
 }
 
@@ -458,7 +458,7 @@ void UpdateTab(X86Context& ctx, uint32_t player) {
     uint32_t port = G<uint16_t>(kRecords + (player & 0xFF) * kRecordSize + kRecordPort);
     int step = int(ActionDown(ctx, port, kRight)) - int(ActionDown(ctx, port, kLeft));
     int line = int(SendToList(ctx, player, kSelectedRow));
-    if (step && !app::Capturing() && g_tab.pages.Step(line, step)) PlayStep(ctx, step);
+    if (step && !app::BindingHeld() && g_tab.pages.Step(line, step)) PlayStep(ctx, step);
     UpdateValues(ctx, player);
     UpdateLegend(ctx, player, g_tab.pages.RowAt(line));
 }
