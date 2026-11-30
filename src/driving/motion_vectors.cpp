@@ -1,5 +1,6 @@
-// TAA's scene in Driving.xbe: a view makes its camera current (0x96FC0) just before it draws (0x8CFA0), and its HUD
-// (0x8CBF0) is its last pass but a debug one. The scene ends at the HUD, else once the view is drawn.
+// The scene TAA, FSR and SMAA take in Driving.xbe: a view makes its camera current (0x96FC0) just before it draws
+// (0x8CFA0), and its HUD (0x8CBF0) is its last pass but a debug one. The scene ends at the HUD, else once the view is
+// drawn.
 #include "common/options.h"
 #include "d3d/d3d8.h"
 #include "kernel/memory.h"
@@ -40,7 +41,7 @@ void EndScene() {
 // at 0x97042, once the view's camera is current; the view in esi
 void DrivingSceneView(X86Context& ctx, uint8_t*) {
     uint32_t camera = R32(ctx.esi + kViewCamera);
-    if ((!game::Opt().taa && !game::Opt().fsr) || !camera) return;
+    if ((!game::Opt().taa && !game::Opt().fsr && !game::Opt().smaa) || !camera) return;
     gpu::SceneView v{};
     ReadTransposed(camera + kCameraProjection, v.projection);
     ReadTransposed(camera + kCameraView, v.camera);

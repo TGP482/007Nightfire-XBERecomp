@@ -419,6 +419,9 @@ private:
     // TAA: SceneEnd resolves the scene, in order; BindTargets binds the drawn motion through EnsureTaaTargets and
     // BeginDrawnMotion
     void SceneEnd(const State& s);
+    void ResolveScene(const State& s);
+    void SmaaScene(const State& s);
+    void OpenScene(const State& s, const SceneView& v);
     bool SceneTarget(const Target& t) const;
     SceneOutput SceneDrawOutput(const State& s, const DrawShaders& sh, const Assembled& a, const DrawRange& r);
     bool EnsureTaaTargets(const Target& rt);
@@ -605,6 +608,7 @@ private:
     } taa_;
     SceneOutput draw_output_ = SceneOutput::None;  // what the draw being bound writes beside its colour
     bool bound_output_ = false;                    // the drawn motion is bound beside bound_rt_
+    bool smaa_scene_ = false;                      // SMAA goes over the open scene at SceneEnd
 
     ComPtr<ID3D11Texture2D> lut_;
     ComPtr<ID3D11ShaderResourceView> lut_srv_;
@@ -2030,12 +2034,9 @@ void D3D11Backend::Clear(const State& s, uint32_t count, const uint8_t* rects, u
         return;
     }
     if (flags == kClearSceneView && count == kSceneViewRects && rects) {
-        // a view drawn into a texture is no part of the scene
-        const Target* rt = FindTarget(s.rt, false);
         SceneView v;
         std::memcpy(&v, rects, sizeof(v));
-        if (rt && SceneTarget(*rt)) taa_frame_.View(v, s.viewport, presents_);
-        return;
+        return OpenScene(s, v);
     }
     if (flags == kClearSceneEnd) return SceneEnd(s);
     PerfScope perf_clear{g_perf.clear};
@@ -2326,13 +2327,21 @@ void D3D11Backend::UploadGammaRamp() {
     ctx_->UpdateSubresource(lut_.Get(), 0, nullptr, bgra, kRampBytes, 0);
 }
 
-// what the frame shows, readable: the target, resolved when multisampled, then SMAA's blend of it when on
-ID3D11ShaderResourceView* D3D11Backend::ShownFrame(Target* t) {
-    if (!t) return nullptr;
+// what the frame shows, readable: the target, resolved when multisampled
+ID3D11ShaderResourceView* D3D11Backend::ShownFrame(Target* t) { return t ? ReadableTarget(*t).srv : nullptr; }
+
+// SMAA over the scene before the HUD draws on it: the blend drawn back over every sample of its target
+void D3D11Backend::SmaaScene(const State& s) {
+    Target* t = FindTarget(s.rt, false);
+    if (!t || t->gw != guest_w_ || t->gh != guest_h_) return;
     ID3D11ShaderResourceView* flat = ReadableTarget(*t).srv;
-    if (!flat || !game::Opt().smaa) return flat;
-    ID3D11ShaderResourceView* blended = Smaa(flat, t->fmt, t->w, t->h);
-    return blended ? blended : flat;
+    ID3D11ShaderResourceView* blended = flat ? Smaa(flat, t->fmt, t->w, t->h) : nullptr;
+    if (!blended) return;
+    SetBlitTarget(t->rtv.Get(), t->w, t->h);
+    const float all[4] = {0, 0, 1, 1};
+    Blit(blended, all, {.alpha = true, .rtv = t->fmt});
+    t->drawn = true;
+    t->resolved = false;
 }
 
 // SMAA's blend of src, null when it can't run
@@ -2547,8 +2556,25 @@ SceneOutput D3D11Backend::SceneDrawOutput(const State& s, const DrawShaders& sh,
     return rt && SceneTarget(*rt) ? taa_frame_.Output(s, sh, a, r) : SceneOutput::None;
 }
 
-// the scene's motion from its draws and depth, its colour resolved over the history, then sharpened back into it
+// the scene drawn: TAA or FSR resolve it, then SMAA goes over it, all before the HUD
 void D3D11Backend::SceneEnd(const State& s) {
+    ResolveScene(s);
+    if (std::exchange(smaa_scene_, false)) SmaaScene(s);
+}
+
+// a view of the scene; the first opens it
+void D3D11Backend::OpenScene(const State& s, const SceneView& v) {
+    // a view drawn into a texture is no part of the scene
+    const Target* rt = FindTarget(s.rt, false);
+    if (!rt || rt->gw != guest_w_ || rt->gh != guest_h_) return;
+    // SMAA goes over a multisampled scene too
+    smaa_scene_ = smaa_scene_ || game::Opt().smaa;
+    if ((!game::Opt().taa && !game::Opt().fsr) || !SceneTarget(*rt)) return;
+    taa_frame_.View(v, s.viewport, presents_);
+}
+
+// the scene's motion from its draws and depth, its colour resolved over the history, then sharpened back into it
+void D3D11Backend::ResolveScene(const State& s) {
     if (!taa_frame_.Close()) return;
     Target* rt = FindTarget(s.rt, false);
     Target* ds = FindTarget(s.zs, true);
@@ -2693,6 +2719,7 @@ void D3D11Backend::Present(const Surface& front) {
     }
     // a scene still open when the frame is shown was never resolved
     if (taa_frame_.Close()) taa_frame_.Resolved(false);
+    smaa_scene_ = false;
     DetectHdr();
     ResizeSwap();
     Target* t = EnsureTarget(front, false);

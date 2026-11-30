@@ -1,6 +1,6 @@
-// TAA's scene: 0xDD950 sets a view's projection, camera and viewport before each of its passes, and the frame's views
-// (0xDAC20) draw the world through the players' views and the cutscene camera before any 2D layer (0xD9410) of
-// theirs. The scene ends at the first 2D layer, else once the frame's views are drawn.
+// The scene TAA, FSR and SMAA take: 0xDD950 sets a view's projection, camera and viewport before each of its passes,
+// and the frame's views (0xDAC20) draw the world through the players' views and the cutscene camera before any 2D layer
+// (0xD9410) of theirs. The scene ends at the first 2D layer, else once the frame's views are drawn.
 #include "common/options.h"
 #include "d3d/d3d8.h"
 #include "kernel/memory.h"
@@ -60,7 +60,7 @@ X86_EXTERN_FUNC(__imp__sub_000DD950);
 X86_FUNC(sub_000DD950) {
     uint32_t view = R32(ctx.esp + 4);
     __imp__sub_000DD950(ctx, base);
-    if (!game::Opt().taa && !game::Opt().fsr) return;
+    if (!game::Opt().taa && !game::Opt().fsr && !game::Opt().smaa) return;
     uint32_t id = WorldView(view);
     if (id < kWorldViews) SendView(id);
 }

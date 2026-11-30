@@ -734,6 +734,8 @@ private:
     // TAA: SceneEnd resolves the scene, in order; BindTargets keeps the drawn motion attached through the scene's
     // draws by EnsureTaaTargets and ClearDrawnMotion
     void SceneEnd(const State& s);
+    void ResolveScene(const State& s);
+    void SmaaScene(const State& s);
     bool SceneTarget(const Target& t) const;
     SceneOutput SceneDrawOutput(const State& s, const DrawShaders& sh, const Assembled& a, const DrawRange& r);
     bool EnsureTaaTargets(const Target& rt);
@@ -949,6 +951,7 @@ private:
     Image upscaled_;  // FSR's output
     SceneOutput draw_output_ = SceneOutput::None;  // what the draw being bound writes beside its colour
     bool bound_output_ = false;                    // the drawn motion is attached beside bound_rt_
+    bool smaa_scene_ = false;                      // SMAA goes over the open scene at SceneEnd
 
     // surfaces locked without a wait: copies in flight, the newest finished one goes to guest memory
     struct Late {
@@ -3444,13 +3447,22 @@ bool VulkanBackend::Acquire(VkSemaphore acquired, uint32_t& index) {
     return r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
 }
 
-// what the frame shows, readable: the target, resolved when multisampled, then SMAA's blend of it when on
-Image* VulkanBackend::ShownFrame(Target* t) {
-    if (!t) return nullptr;
+// what the frame shows, readable: the target, resolved when multisampled
+Image* VulkanBackend::ShownFrame(Target* t) { return t ? ReadableTarget(*t) : nullptr; }
+
+// SMAA over the scene before the HUD draws on it: the blend drawn back over every sample of its target
+void VulkanBackend::SmaaScene(const State& s) {
+    Target* t = FindTarget(s.rt, false);
+    if (!t || t->gw != guest_w_ || t->gh != guest_h_) return;
     Image* flat = ReadableTarget(*t);
-    if (!flat || !game::Opt().smaa) return flat;
-    Image* blended = Smaa(*flat, t->fmt);
-    return blended ? blended : flat;
+    Image* blended = flat ? Smaa(*flat, t->fmt) : nullptr;
+    if (!blended) return;
+    Transition(*blended, kReadOnly);
+    SetBlitTarget(t->img);
+    const float all[4] = {0, 0, 1, 1};
+    Blit(blended->view, all, {.alpha = true, .rtv = t->fmt, .samples = t->samples});
+    t->drawn = true;
+    t->resolved = false;
 }
 
 // SMAA's blend of src, null when it can't run
@@ -3664,9 +3676,15 @@ SceneOutput VulkanBackend::SceneDrawOutput(const State& s, const DrawShaders& sh
     return rt && SceneTarget(*rt) ? taa_frame_.Output(s, sh, a, r) : SceneOutput::None;
 }
 
+// the scene drawn: TAA or FSR resolve it, then SMAA goes over it, all before the HUD
+void VulkanBackend::SceneEnd(const State& s) {
+    ResolveScene(s);
+    if (std::exchange(smaa_scene_, false)) SmaaScene(s);
+}
+
 // the scene's motion from its draws and depth, its colour resolved over the history, then sharpened back into it, or
 // with FSR upscaled into the output
-void VulkanBackend::SceneEnd(const State& s) {
+void VulkanBackend::ResolveScene(const State& s) {
     if (!taa_frame_.Close()) return;
     bound_output_ = false;
     Target* rt = FindTarget(s.rt, false);
@@ -3835,7 +3853,10 @@ Target* VulkanBackend::SceneCleared(Target* t) {
 void VulkanBackend::OpenScene(const State& s, const SceneView& v) {
     // a view drawn into a texture is no part of the scene
     const Target* rt = EnsureTarget(s.rt, false);
-    if (!rt || !SceneTarget(*rt)) return;
+    if (!rt || rt->gw != guest_w_ || rt->gh != guest_h_) return;
+    // SMAA goes over a multisampled scene too
+    smaa_scene_ = smaa_scene_ || game::Opt().smaa;
+    if ((!game::Opt().taa && !game::Opt().fsr) || !SceneTarget(*rt)) return;
     bool open = taa_frame_.Open();
     bool fsr = Fsr();
     taa_frame_.View(v, s.viewport, presents_, fsr ? scale_ / scene_scale_ : 1.0f);
@@ -3928,6 +3949,7 @@ void VulkanBackend::Present(const Surface& front) {
     // a scene still open when the frame is shown was never resolved
     if (taa_frame_.Close()) taa_frame_.Resolved(false);
     upscaling_ = false;
+    smaa_scene_ = false;
     DetectHdr();
     ResizeSwap();
     Target* t = EnsureTarget(front, false);

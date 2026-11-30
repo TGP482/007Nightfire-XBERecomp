@@ -298,7 +298,7 @@ private:
     };
     Flat FlatTarget(Target& t);
     ID3D12Resource* ResolveCopy(Target& t);
-    // SMAA over the shown frame, then its steps in call order
+    // SMAA over the scene (SmaaScene), then its steps in call order
     struct SmaaLookup {
         DXGI_FORMAT fmt;
         uint32_t w;
@@ -351,6 +351,8 @@ private:
     // TAA: SceneEnd resolves the scene, in order; BindTargets binds the drawn motion through EnsureTaaTargets and
     // BeginDrawnMotion
     void SceneEnd(const State& s);
+    void ResolveScene(const State& s);
+    void SmaaScene(const State& s);
     bool SceneTarget(const Target& t) const;
     SceneOutput SceneDrawOutput(const State& s, const DrawShaders& sh, const Assembled& a, const DrawRange& r);
     bool EnsureTaaTargets(const Target& rt);
@@ -657,6 +659,7 @@ private:
     uint32_t upscaled_h_ = 0;
     SceneOutput draw_output_ = SceneOutput::None;  // what the draw being bound writes beside its colour
     bool bound_output_ = false;                    // the drawn motion is bound beside bound_rt_
+    bool smaa_scene_ = false;                      // SMAA goes over the open scene at SceneEnd
     // HDR10 output: the window's display, the output asked and in use, the frame and panel targets it draws first
     HMONITOR hdr_mon_ = nullptr;
     bool hdr_display_ = false;
@@ -2882,9 +2885,15 @@ SceneOutput D3D12Backend::SceneDrawOutput(const State& s, const DrawShaders& sh,
     return rt && SceneTarget(*rt) ? taa_frame_.Output(s, sh, a, r) : SceneOutput::None;
 }
 
+// the scene drawn: TAA or FSR resolve it, then SMAA goes over it, all before the HUD
+void D3D12Backend::SceneEnd(const State& s) {
+    ResolveScene(s);
+    if (std::exchange(smaa_scene_, false)) SmaaScene(s);
+}
+
 // the scene's motion from its draws and depth, its colour resolved over the history, then sharpened back into it, or
 // with FSR upscaled into the output
-void D3D12Backend::SceneEnd(const State& s) {
+void D3D12Backend::ResolveScene(const State& s) {
     if (!taa_frame_.Close()) return;
     Target* rt = FindTarget(s.rt, false);
     Target* ds = FindTarget(s.zs, true);
@@ -3107,7 +3116,10 @@ Target* D3D12Backend::SceneCleared(Target* t) {
 void D3D12Backend::OpenScene(const State& s, const SceneView& v) {
     // a view drawn into a texture is no part of the scene
     const Target* rt = EnsureTarget(s.rt, false);
-    if (!rt || !SceneTarget(*rt)) return;
+    if (!rt || rt->gw != guest_w_ || rt->gh != guest_h_) return;
+    // SMAA goes over a multisampled scene too
+    smaa_scene_ = smaa_scene_ || game::Opt().smaa;
+    if ((!game::Opt().taa && !game::Opt().fsr) || !SceneTarget(*rt)) return;
     bool open = taa_frame_.Open();
     bool fsr = Fsr();
     taa_frame_.View(v, s.viewport, presents_, fsr ? scale_ / scene_scale_ : 1.0f);
@@ -3195,15 +3207,29 @@ void D3D12Backend::UpscaleDepth(Target& ds, Target& out) {
     DrawDepthCopy(ds, out, pso);
 }
 
-// what the frame shows, readable: the target, resolved when multisampled, SMAA's blend of it when that is on
+// what the frame shows, readable: the target, resolved when multisampled
 ID3D12Resource* D3D12Backend::ShownFrame(Target* t) {
     if (!t) return nullptr;
     Flat flat = FlatTarget(*t);
     if (!flat.res) return nullptr;
     Transition(flat.res, *flat.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-    if (!game::Opt().smaa) return flat.res;
+    return flat.res;
+}
+
+// SMAA over the scene before the HUD draws on it: the blend drawn back over every sample of its target
+void D3D12Backend::SmaaScene(const State& s) {
+    Target* t = FindTarget(s.rt, false);
+    if (!t || t->gw != guest_w_ || t->gh != guest_h_) return;
+    Flat flat = FlatTarget(*t);
+    if (!flat.res) return;
+    Transition(flat.res, *flat.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     ID3D12Resource* blended = Smaa(flat.res, t->fmt, t->w, t->h);
-    return blended ? blended : flat.res;
+    if (!blended) return;
+    Transition(t->res.Get(), t->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    SetBlitTarget(Cpu(rtv_heap_.Get(), t->view, rtv_inc_), t->w, t->h);
+    float all[4] = {0, 0, 1, 1};
+    Blit(blended, t->fmt, all, {.alpha = true, .rtv = t->fmt, .samples = SampleCount(*t)});
+    t->drawn = true;
 }
 
 void D3D12Backend::BlitFrame(ID3D12Resource* shown, DXGI_FORMAT fmt) {
@@ -3363,6 +3389,7 @@ void D3D12Backend::Present(const Surface& front) {
     // a scene still open when the frame is shown was never resolved
     if (taa_frame_.Close()) taa_frame_.Resolved(false);
     upscaling_ = false;
+    smaa_scene_ = false;
     DetectHdr();
     ResizeSwap();
     Target* t = EnsureTarget(front, false);
@@ -3371,7 +3398,7 @@ void D3D12Backend::Present(const Surface& front) {
     if (ramp_dirty_) UploadGammaRamp();
     Transition(lut_.Get(), lut_state_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 
-    // SMAA's passes draw before the back buffer is bound
+    // the resolve draws before the back buffer is bound
     ID3D12Resource* shown = ShownFrame(t);
     uint32_t bi = swap_->GetCurrentBackBufferIndex();
     DrawFrame(shown, t ? t->fmt : kBgra, bi);
