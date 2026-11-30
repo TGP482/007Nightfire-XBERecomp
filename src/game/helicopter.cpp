@@ -77,3 +77,46 @@ bool HelicopterGunCount(X86Context& ctx, uint8_t*) {
     count = uint16_t(count + g_ticks);
     return !fires;
 }
+
+// A mini helicopter's flight (0x26F50, the helicopter in edi, its data in esi) bobs it and turns its rotors by the
+// frame count, and the bob is a height step each frame, so past 60 fps it bobbed faster and further. Both follow 60 fps
+// frames of the game's step instead, and the bob's step scales by 60 over the rate.
+namespace {
+
+constexpr uint32_t kFrameCount = 0x1F65B4;  // one a frame
+constexpr uint32_t kBobRate = 0x15D4B4;     // radians a frame
+constexpr uint32_t kBobHeight = 0x15D4B0;   // height step at the bob's peak
+constexpr uint32_t kRotorRate = 0x15D4AC;   // radians a frame
+constexpr uint32_t kFullTurn = 0x15D470;    // double
+constexpr uint32_t kCopterHeight = 0xA4;
+constexpr uint32_t kMainRotor = 0xC0;
+constexpr uint32_t kTailRotor = 0xC4;
+constexpr uint32_t kTailRotorSlot = 0x10;   // from the stack pointer
+constexpr uint32_t kRotorAngleSlot = 0x14;
+
+// 60 fps frames, fractional, on the game's step; a jump in the count (a level start) takes the count
+double ConsoleFrames() {
+    static double frames = 0.0;
+    static uint32_t counted = 0;
+    uint32_t count = kernel::R32(kFrameCount);
+    if (count == counted + 1) frames += G<float>(kStepScale);
+    else if (count != counted) frames = count;
+    counted = count;
+    return frames;
+}
+
+double Turn(float rate) { return std::fmod(ConsoleFrames() * rate, G<double>(kFullTurn)); }
+
+}  // namespace
+
+// at 0x27AE6, in place of the bob and the rotors' angle up to 0x27B5F
+bool CopterBob(X86Context& ctx, uint8_t*) {
+    double step = std::cos(Turn(G<float>(kBobRate))) * G<float>(kBobHeight) * G<float>(kStepScale);
+    G<float>(ctx.edi + kCopterHeight) += float(step);
+    ctx.ebx = kernel::R32(ctx.esi + kMainRotor);
+    ctx.edx = kernel::R32(ctx.esi + kTailRotor);
+    kernel::W32(ctx.esp + kTailRotorSlot, ctx.edx);
+    G<float>(ctx.esp + kRotorAngleSlot) = float(Turn(G<float>(kRotorRate)));
+    ctx.eax = kernel::R32(ctx.esp + kRotorAngleSlot);
+    return true;
+}

@@ -394,6 +394,12 @@ call = "HelicopterGunCount"
 on_true = 0x6BE5E
 on_false = 0x6BD87
 
+# a mini helicopter bobs and turns its rotors at their 60 fps speed (src/game/helicopter.cpp)
+[[hook]]
+at = 0x27AE6
+call = "CopterBob"
+on_true = 0x27B5F
+
 # triggered scenery animations play at their 60 fps speed (src/game/scenery_animations.cpp)
 [[hook]]
 at = 0x6C7B4
