@@ -1229,6 +1229,19 @@ at = 0xE3A45
 call = "DrivingSubtitleHidden"
 on_true = 0xE3AA7
 
+# subtitle frames are timed for the films' rate, 25 fps on the Europe disc (src/driving/film_folder.cpp)
+[[hook]]
+at = 0xE3964  # a line's start frame
+call = "DrivingPalFilmFrames"
+on_true = 0xE3966
+on_false = 0xE3979
+
+[[hook]]
+at = 0xE35D8  # a line's time on screen
+call = "DrivingPalFilmFrames"
+on_true = 0xE35DA
+on_false = 0xE35E2
+
 # the debug page's infinite ammo and level loads (src/driving/debug.cpp)
 [[hook]]
 at = 0x5BA80
