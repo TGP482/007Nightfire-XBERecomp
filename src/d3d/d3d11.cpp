@@ -2665,19 +2665,20 @@ bool D3D11Backend::ResolveTaa(Target& rt, bool reset) {
     return true;
 }
 
-// the history into the scene, sharpened; copied in as it is when the pass fails
+// the history into the scene through AMD CAS; copied in as it is when the pass fails
 void D3D11Backend::Sharpen(Target& rt) {
     PassTarget& history = taa_.t[kTaaHistory + int(taa_.now)];
-    const float p[4] = {kSharpness, 0, 0, 0};
-    TaaPass pass{.hlsl = kSharpenHlsl,
-                 .entry = "sharpen",
+    float p[kCasConstants];
+    CasConstants(0, 0, p);
+    TaaPass pass{.hlsl = CasHlsl(),
+                 .entry = "cas",
                  .rtv = rt.rtv.Get(),
                  .w = rt.w,
                  .h = rt.h,
                  .rect = {0, 0, LONG(rt.w), LONG(rt.h)},
-                 .src = {history.srv.Get()},
+                 .src = {history.srv.Get(), history.srv.Get()},
                  .p = p,
-                 .floats = 4};
+                 .floats = kCasConstants};
     if (!DrawTaaPass(pass)) ctx_->CopyResource(rt.res.Get(), history.res.Get());
     rt.drawn = true;
     rt.resolved = false;

@@ -373,39 +373,33 @@ float4 taa(float4 pos : SV_Position) : SV_Target {
 }
 )";
 
-// TAA's frame sharpened back into the scene, or FSR's into the output: each pixel pushed away from the mean of its
-// four neighbours by p0.x, held inside their range so edges don't ring
-inline constexpr const char* kSharpenHlsl = R"(
-cbuffer P : register(b1) {
-    float4 p0;  // the sharpness
-    float4 p1;  // with FSR: the scene's jitter in uv, then 1 / the output's size
-};
+// AMD CAS around ffx_a.h and ffx_cas.h (cas_shader.h, CasHlsl): TAA's or FSR's frame sharpened, a pixel each, its
+// alpha from alpha_src shifted by the jitter
+inline constexpr const char* kCasDefines = "#define A_GPU 1\n#define A_HLSL 1\n";
+inline constexpr const char* kCasLoad = R"(
+cbuffer P : register(b1) { uint4 const1; float4 alpha_shift; };
 Texture2D img : register(t0);
-Texture2D scene : register(t1);
+Texture2D alpha_src : register(t1);
 SamplerState ls : register(s0);
+AF3 CasLoad(ASU2 p) { return img.Load(int3(p, 0)).rgb; }
+void CasInput(inout AF1 r, inout AF1 g, inout AF1 b) {}
+)";
+inline constexpr const char* kCasPass = R"(
 float4 vs(uint id : SV_VertexID) : SV_Position {
     float2 t = float2((id << 1) & 2, id & 2);
     return float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
 }
-float3 at(int2 p, int2 hi) { return img.Load(int3(clamp(p, 0, hi), 0)).rgb; }
-float4 sharpen(float4 pos : SV_Position) : SV_Target {
-    int2 size;
+float4 unjittered(float4 pos) {
+    float2 size;
     img.GetDimensions(size.x, size.y);
-    int2 p = int2(pos.xy);
-    int2 hi = size - 1;
-    float4 c = img.Load(int3(p, 0));
-    float3 l = at(p - int2(1, 0), hi);
-    float3 r = at(p + int2(1, 0), hi);
-    float3 u = at(p - int2(0, 1), hi);
-    float3 d = at(p + int2(0, 1), hi);
-    float3 lo = min(c.rgb, min(min(l, r), min(u, d)));
-    float3 most = max(c.rgb, max(max(l, r), max(u, d)));
-    float3 mean = (l + r + u + d) * 0.25;
-    return float4(clamp(c.rgb + (c.rgb - mean) * p0.x, lo, most), c.a);
+    return alpha_src.SampleLevel(ls, pos.xy / size + alpha_shift.xy, 0);
 }
-float4 unjittered(float4 pos) { return scene.SampleLevel(ls, pos.xy * p1.zw + p1.xy, 0); }
-// FSR's output sharpened, its alpha from the scene
-float4 sharpen_view(float4 pos : SV_Position) : SV_Target { return float4(sharpen(pos).rgb, unjittered(pos).a); }
+float4 cas(float4 pos : SV_Position) : SV_Target {
+    AF3 c;
+    // sharpening alone reads no scaling constants
+    CasFilter(c.r, c.g, c.b, AU2(pos.xy), AU4(0, 0, 0, 0), const1, true);
+    return float4(c, unjittered(pos).a);
+}
 // the scene stretched over the output when FSR fails
 float4 stretch(float4 pos : SV_Position) : SV_Target { return unjittered(pos); }
 )";

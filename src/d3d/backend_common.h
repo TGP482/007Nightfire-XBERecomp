@@ -386,7 +386,7 @@ constexpr DXGI_FORMAT kMotionFormat = DXGI_FORMAT_R16G16_FLOAT;
 constexpr DXGI_FORMAT kDrawnMotionFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 constexpr float kNoMotion = 32768;  // the drawn motion's clear and an unmatched draw's: the depth is reprojected there
 constexpr uint32_t kMotionConstants = 32;  // kMotionHlsl's, a view
-constexpr float kSharpness = 0.5f;         // kSharpenHlsl's
+constexpr uint32_t kCasConstants = 8;      // kCasPass's
 
 // a draw's primitives as Backend::Draw takes them
 struct DrawRange {
@@ -467,5 +467,9 @@ private:
 
 // what the last scenes did, logged when it changes
 void LogTaa(const char* what);
+
+// AMD CAS: its HLSL, then its constants (CasSetup in ffx_cas.h, sharpening alone) and the alpha source's shift in uv
+const char* CasHlsl();
+void CasConstants(float shift_x, float shift_y, float out[kCasConstants]);
 
 }  // namespace gpu

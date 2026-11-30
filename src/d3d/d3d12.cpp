@@ -3041,24 +3041,25 @@ bool D3D12Backend::ResolveTaa(Target& rt, bool reset) {
     return true;
 }
 
-// the history into the scene, sharpened; copied in as it is when the pass fails
+// the history into the scene through AMD CAS; copied in as it is when the pass fails
 void D3D12Backend::Sharpen(Target& rt) {
     int now = kTaaHistory + int(taa_.now);
     ID3D12Resource* history = taa_.res[now].Get();
     Transition(history, taa_.state[now], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     Transition(rt.res.Get(), rt.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    const float p[4] = {kSharpness, 0, 0, 0};
-    TaaPass pass{.hlsl = kSharpenHlsl,
-                 .entry = "sharpen",
+    float p[kCasConstants];
+    CasConstants(0, 0, p);
+    TaaPass pass{.hlsl = CasHlsl(),
+                 .entry = "cas",
                  .out_fmt = rt.fmt,
                  .out = Cpu(rtv_heap_.Get(), rt.view, rtv_inc_),
                  .w = rt.w,
                  .h = rt.h,
                  .rect = {0, 0, LONG(rt.w), LONG(rt.h)},
-                 .src = {history},
-                 .fmt = {rt.fmt},
+                 .src = {history, history},
+                 .fmt = {rt.fmt, rt.fmt},
                  .p = p,
-                 .floats = 4};
+                 .floats = kCasConstants};
     if (!DrawTaaPass(pass)) {
         Transition(history, taa_.state[now], D3D12_RESOURCE_STATE_COPY_SOURCE);
         Transition(rt.res.Get(), rt.state, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -3154,22 +3155,22 @@ bool D3D12Backend::UpscaleScene(const State& s, Target& rt, Target& ds, bool res
     Transition(upscaled_.Get(), upscaled_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     bool ok = fsr::Upscale(cl_.Get(), f);
     Begin();  // FSR's passes left their heaps and root signature bound
-    ok = ok && DrawUpscaled(rt, *out, "sharpen_view");
+    ok = ok && DrawUpscaled(rt, *out, "cas");
     // the scene stretched over the output unsharpened, so the frame still shows
     if (!ok) DrawUpscaled(rt, *out, "stretch");
     UpscaleDepth(ds, *out_ds);
     return ok;
 }
 
-// kSharpenHlsl's entry into out from FSR's output and the scene
+// kCasPass's entry into out from FSR's output, its alpha from the scene
 bool D3D12Backend::DrawUpscaled(Target& rt, Target& out, const char* entry) {
     Transition(upscaled_.Get(), upscaled_state_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     Transition(rt.res.Get(), rt.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     Transition(out.res.Get(), out.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
     const float* j = taa_frame_.Jitter();
-    const float p[8] = {kSharpness, 0, 0, 0, j[0] / float(rt.w), j[1] / float(rt.h), 1.0f / float(out.w),
-                        1.0f / float(out.h)};
-    TaaPass pass{.hlsl = kSharpenHlsl,
+    float p[kCasConstants];
+    CasConstants(j[0] / float(rt.w), j[1] / float(rt.h), p);
+    TaaPass pass{.hlsl = CasHlsl(),
                  .entry = entry,
                  .out_fmt = out.fmt,
                  .out = Cpu(rtv_heap_.Get(), out.view, rtv_inc_),
@@ -3179,7 +3180,7 @@ bool D3D12Backend::DrawUpscaled(Target& rt, Target& out, const char* entry) {
                  .src = {upscaled_.Get(), rt.res.Get()},
                  .fmt = {kUpscaledFormat, rt.fmt},
                  .p = p,
-                 .floats = 8};
+                 .floats = kCasConstants};
     if (!DrawTaaPass(pass)) return false;
     out.drawn = true;
     return true;

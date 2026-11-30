@@ -68,6 +68,9 @@ constexpr VkImageLayout kAttachment = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
 constexpr VkImageLayout kReadOnly = VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
 constexpr VkImageLayout kCopySource = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 constexpr VkImageLayout kCopyDest = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+// FSR's inputs and output, as its compute passes have them
+constexpr VkImageLayout kShaderRead = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+constexpr VkImageLayout kStorage = VK_IMAGE_LAYOUT_GENERAL;
 constexpr VkMemoryPropertyFlags kHostWrite = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 constexpr VkMemoryPropertyFlags kHostRead = kHostWrite | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 constexpr VkBufferUsageFlags kRingUsage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
@@ -77,6 +80,11 @@ constexpr VkImageUsageFlags kColorUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | 
                                           VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 constexpr VkImageUsageFlags kDepthUsage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                                           VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+constexpr VkImageUsageFlags kStorageUsage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+// FSR: a back buffer sized surface's own target while the scene draws at the render resolution, a key bit between the
+// address and kKeyWidthShift
+constexpr uint64_t kSceneKey = 1ull << 33;
+constexpr DXGI_FORMAT kUpscaledFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 constexpr VkColorComponentFlags kAllChannels =
     VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
 
@@ -491,7 +499,8 @@ struct PipelineParts {
 struct CoreFeatures {
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &f13};
-    VkPhysicalDeviceFeatures2 f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f12};
+    VkPhysicalDeviceVulkan11Features f11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &f12};
+    VkPhysicalDeviceFeatures2 f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f11};
 };
 
 // the acquire and present semaphores of a frame that is shown
@@ -499,6 +508,9 @@ struct Presenting {
     VkSemaphore acquired;
     VkSemaphore rendered;
 };
+
+// an image as FSR takes it
+fsr::Image FsrImage(const Image& i) { return {nullptr, uint32_t(i.format), i.w, i.h, i.image}; }
 
 // a full screen pass: hlsl's entries drawn into out, reading src at t0 to t2 and p at b1
 struct PassDraw {
@@ -545,6 +557,9 @@ Use UseOf(VkImageLayout l, bool depth) {
         case kReadOnly: return {VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
         case kCopySource: return {VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT};
         case kCopyDest: return {VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT};
+        case kShaderRead: return {VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT};
+        case kStorage:
+            return {VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT};
         // undefined and present: a swap chain image's acquire semaphore is waited at colour output
         default: return {VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_NONE};
     }
@@ -592,6 +607,7 @@ private:
     bool CreateSurface(HWND hwnd);
     bool PickDevice();
     bool CreateDevice();
+    void AskFsrFeatures(CoreFeatures& want);
     bool CreateLayouts();
     bool CreateFrames();
     void CreateQueries();
@@ -736,6 +752,18 @@ private:
         uint32_t floats;
     };
     bool DrawTaaPass(const TaaPass& pass);
+    // FSR: a scene opened by OpenScene draws into back buffer sized targets of its own at scene_scale_, which
+    // SceneEnd upscales into the output's
+    bool Fsr() const { return game::Opt().fsr && fsr::Upscaling(); }
+    float BaseScale() const;
+    float SceneScale() const;
+    bool UpscaledScene(const Target& t) const { return upscaling_ && t.gw == guest_w_ && t.gh == guest_h_; }
+    Target* SceneCleared(Target* t);
+    void OpenScene(const State& s, const SceneView& v);
+    bool EnsureUpscaleImages(const Target& rt, const Target& out);
+    bool UpscaleScene(const State& s, Target& rt, Target& ds, bool reset);
+    bool DrawUpscaled(Target& rt, Target& out, const char* entry);
+    void UpscaleDepth(Target& ds, Target& out);
 
     // visibility tests
     uint32_t BeginCountedDraw(const State& s);
@@ -821,6 +849,7 @@ private:
     uint32_t custom_borders_ = 0;
     uint32_t custom_borders_max_ = 0;
     bool depth_linear_ = false;  // depth compares filter
+    bool fsr_ready_ = false;     // storage images read and written without a format, as FSR's shaders have them
     VkDeviceSize ubo_align_ = 256;
 
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
@@ -913,6 +942,11 @@ private:
         bool fresh = true;     // the history holds nothing yet
         bool cleared = false;  // the drawn motion, this scene
     } taa_;
+    float scene_scale_ = 1.0f;  // with FSR the scene's, scale_ the output's
+    bool upscaling_ = false;    // FSR draws the open scene
+    std::unordered_map<uint64_t, uint64_t> scene_cleared_;  // a scene target's map key, the present it was cleared in
+    Image fsr_in_;    // the scene's colour in a format FSR reads
+    Image upscaled_;  // FSR's output
     SceneOutput draw_output_ = SceneOutput::None;  // what the draw being bound writes beside its colour
     bool bound_output_ = false;                    // the drawn motion is attached beside bound_rt_
 
@@ -975,6 +1009,7 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     }
     if (!CreateInstance() || !CreateSurface(hwnd) || !PickDevice() || !CreateDevice()) return false;
     memory_.Init(physical_, device_);
+    if (fsr_ready_) fsr::SetDevice(device_, physical_, reinterpret_cast<void*>(vkGetDeviceProcAddr));
     if (!CreateLayouts() || !CreateFrames()) return false;
     // a minimized window gets its swap chain once it is back
     RECT rc;
@@ -1007,6 +1042,7 @@ VulkanBackend::~VulkanBackend() {
         }
         DestroySwapImages();
         if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
+        fsr::Shutdown();
         for (auto& [key, t] : targets_) {
             DestroyImage(t.img);
             DestroyImage(t.fb);
@@ -1036,6 +1072,8 @@ VulkanBackend::~VulkanBackend() {
         for (Image& i : out_) DestroyImage(i);
         for (Image& i : ao_) DestroyImage(i);
         for (Image& i : taa_.img) DestroyImage(i);
+        DestroyImage(fsr_in_);
+        DestroyImage(upscaled_);
         for (Image& i : smaa_lut_) DestroyImage(i);
         for (Image& i : smaa_) DestroyImage(i);
         vkDestroyDescriptorPool(device_, ui_pool_, nullptr);
@@ -1212,6 +1250,7 @@ bool VulkanBackend::CreateDevice() {
     // vertices past a buffer's end read zero, as Direct3D's do
     f.robustBufferAccess = robust_;
     f.occlusionQueryPrecise = precise_;
+    AskFsrFeatures(want);
 
     float priority = 1.0f;
     VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -1235,8 +1274,25 @@ bool VulkanBackend::CreateDevice() {
     device_ready_ = true;
     vkGetDeviceQueue(device_, family_, 0, &queue_);
     LOGR("Vulkan features: anisotropy %d, wireframe %d, robust buffers %d, border colours %d, depth filter %d, "
-         "precise queries %d", aniso_, wireframe_, robust_, custom_border_, depth_linear_, precise_);
+         "precise queries %d, FSR %d", aniso_, wireframe_, robust_, custom_border_, depth_linear_, precise_, fsr_ready_);
     return true;
+}
+
+// FSR's compute shaders: storage images read and written without a format, which they need, then 16 bit maths,
+// a scalar block layout and subgroup sizes, which they use where the device has them
+void VulkanBackend::AskFsrFeatures(CoreFeatures& want) {
+    CoreFeatures has;
+    vkGetPhysicalDeviceFeatures2(physical_, &has.f);
+    const VkPhysicalDeviceFeatures& h = has.f.features;
+    fsr_ready_ = h.shaderStorageImageReadWithoutFormat && h.shaderStorageImageWriteWithoutFormat;
+    VkPhysicalDeviceFeatures& w = want.f.features;
+    w.shaderStorageImageReadWithoutFormat = w.shaderStorageImageWriteWithoutFormat = fsr_ready_;
+    w.shaderInt16 = h.shaderInt16;
+    want.f11.storageBuffer16BitAccess = has.f11.storageBuffer16BitAccess;
+    want.f11.uniformAndStorageBuffer16BitAccess = has.f11.uniformAndStorageBuffer16BitAccess;
+    want.f12.shaderFloat16 = has.f12.shaderFloat16;
+    want.f12.scalarBlockLayout = has.f12.scalarBlockLayout;
+    want.f13.subgroupSizeControl = has.f13.subgroupSizeControl;
 }
 
 // one push descriptor set: the constants at b0 and b1, then the views and the samplers at their shifted bindings
@@ -1370,7 +1426,8 @@ bool VulkanBackend::InitUi() {
 }
 
 void VulkanBackend::LoadSettings() {
-    scale_ = app::RenderScale(guest_h_);
+    scale_ = BaseScale();
+    scene_scale_ = SceneScale();
     texturedumper::Update();
     msaa_set_ = game::Opt().msaa;
     msaa_ = Samples(msaa_set_);
@@ -1911,11 +1968,13 @@ bool VulkanBackend::RunPass(const PassDraw& d) {
     return true;
 }
 
-// a smaller depth surface laid on the depth buffer's memory is a target of its own
+// a smaller depth surface laid on the depth buffer's memory is a target of its own, and so is a back buffer sized
+// surface while FSR draws the scene
 uint64_t VulkanBackend::SizedTargetKey(uint32_t data, bool depth, uint32_t gw, uint32_t gh) const {
     uint64_t key = TargetMapKey(data, depth);
-    bool small_depth = depth && (gw != guest_w_ || gh != guest_h_);
-    if (!small_depth) return key;
+    bool screen = gw == guest_w_ && gh == guest_h_;
+    if (screen) return upscaling_ ? key | kSceneKey : key;
+    if (!depth) return key;
     return key | uint64_t(gw) << kKeyWidthShift | uint64_t(gh) << kKeyHeightShift;
 }
 
@@ -1942,7 +2001,7 @@ Target* VulkanBackend::EnsureTarget(const Surface& s, bool depth) {
     uint64_t key = SizedTargetKey(data, depth, gw, gh);
     UpdateTargetUsed(data);
     auto it = targets_.find(key);
-    if (it != targets_.end() && it->second.gw == gw && it->second.gh == gh) return &it->second;
+    if (it != targets_.end() && it->second.gw == gw && it->second.gh == gh) return SceneCleared(&it->second);
     if (it != targets_.end()) ReleaseTarget(it);
     Target t;
     t.depth = depth;
@@ -1955,7 +2014,7 @@ Target* VulkanBackend::EnsureTarget(const Surface& s, bool depth) {
     t.epoch = DirtyEpoch(data);
     t.sig = MemSig(data, t.bytes);
     auto& ref = targets_[key] = std::move(t);
-    return &ref;
+    return SceneCleared(&ref);
 }
 
 // a resized target goes, after the instance drawing to it
@@ -1970,8 +2029,9 @@ void VulkanBackend::ReleaseTarget(std::unordered_map<uint64_t, Target>::iterator
 // the host image of a new target at render scale, cleared as a new Direct3D target starts; the screen's colour and
 // depth are multisampled, shadow maps and smaller passes are not
 bool VulkanBackend::CreateTargetResource(Target& t) {
-    t.w = std::max(1u, uint32_t(std::lround(t.gw * scale_)));
-    t.h = std::max(1u, uint32_t(std::lround(t.gh * scale_)));
+    float sc = UpscaledScene(t) ? scene_scale_ : scale_;
+    t.w = std::max(1u, uint32_t(std::lround(t.gw * sc)));
+    t.h = std::max(1u, uint32_t(std::lround(t.gh * sc)));
     bool screen = t.gw == guest_w_ && t.gh == guest_h_;
     t.samples = screen ? msaa_ : 1;
     ImageDesc d{t.depth ? kDepthVk : Vk(t.fmt), t.w, t.h, t.depth ? kDepthUsage : kColorUsage};
@@ -2959,12 +3019,9 @@ void VulkanBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, 
         return;
     }
     if (flags == kClearSceneView && count == kSceneViewRects && rects) {
-        // a view drawn into a texture is no part of the scene
-        const Target* rt = FindTarget(s.rt, false);
         SceneView v;
         std::memcpy(&v, rects, sizeof(v));
-        if (rt && SceneTarget(*rt)) taa_frame_.View(v, s.viewport, presents_);
-        return;
+        return OpenScene(s, v);
     }
     if (flags == kClearSceneEnd) return SceneEnd(s);
     PerfScope perf_clear{g_perf.clear};
@@ -3607,12 +3664,15 @@ SceneOutput VulkanBackend::SceneDrawOutput(const State& s, const DrawShaders& sh
     return rt && SceneTarget(*rt) ? taa_frame_.Output(s, sh, a, r) : SceneOutput::None;
 }
 
-// the scene's motion from its draws and depth, its colour resolved over the history, then sharpened back into it
+// the scene's motion from its draws and depth, its colour resolved over the history, then sharpened back into it, or
+// with FSR upscaled into the output
 void VulkanBackend::SceneEnd(const State& s) {
     if (!taa_frame_.Close()) return;
     bound_output_ = false;
     Target* rt = FindTarget(s.rt, false);
     Target* ds = FindTarget(s.zs, true);
+    // the output's targets from here
+    bool upscale = std::exchange(upscaling_, false);
     bool scene = rt && ds && SceneTarget(*rt) && ds->w == rt->w && ds->h == rt->h && ds->samples == 1;
     if (!scene || !EnsureTaaTargets(*rt)) {
         LogTaa("the scene drew no single sample back buffer sized target");
@@ -3626,7 +3686,8 @@ void VulkanBackend::SceneEnd(const State& s) {
                 s.rt.data, s.zs.data, j[0], j[1], taa_frame_.Matched(), taa_frame_.MotionDraws());
     }
     bool reset = taa_.fresh || taa_frame_.Reset();
-    bool ok = DrawMotion(*rt, *ds) && ResolveTaa(*rt, reset);
+    bool motion = DrawMotion(*rt, *ds);
+    bool ok = upscale ? UpscaleScene(s, *rt, *ds, reset || !motion) : motion && ResolveTaa(*rt, reset);
     taa_frame_.Resolved(ok);
     taa_.fresh = !ok;
     taa_.cleared = false;
@@ -3634,9 +3695,9 @@ void VulkanBackend::SceneEnd(const State& s) {
         LogTaa("not resolved, a view can't be reprojected or a pass failed");
         return;
     }
-    Sharpen(*rt);
+    if (!upscale) Sharpen(*rt);
     char what[64];
-    std::snprintf(what, sizeof(what), "resolving %ux%u", rt->w, rt->h);
+    std::snprintf(what, sizeof(what), "%s %ux%u", upscale ? "FSR upscaling" : "resolving", rt->w, rt->h);
     LogTaa(what);
 }
 
@@ -3720,17 +3781,18 @@ bool VulkanBackend::ResolveTaa(Target& rt, bool reset) {
     return true;
 }
 
-// the history into the scene, sharpened; blitted in as it is when the pass fails
+// the history into the scene through AMD CAS; blitted in as it is when the pass fails
 void VulkanBackend::Sharpen(Target& rt) {
     Image& history = taa_.img[kTaaHistory + int(taa_.now)];
-    const float p[4] = {kSharpness, 0, 0, 0};
-    TaaPass pass{.hlsl = kSharpenHlsl,
-                 .entry = "sharpen",
+    float p[kCasConstants];
+    CasConstants(0, 0, p);
+    TaaPass pass{.hlsl = CasHlsl(),
+                 .entry = "cas",
                  .out = &rt.img,
                  .rect = {0, 0, LONG(rt.w), LONG(rt.h)},
-                 .src = {&history},
+                 .src = {&history, &history},
                  .p = p,
-                 .floats = 4};
+                 .floats = kCasConstants};
     if (!DrawTaaPass(pass)) {
         Transition(history, kReadOnly);
         SetBlitTarget(rt.img);
@@ -3739,6 +3801,121 @@ void VulkanBackend::Sharpen(Target& rt) {
     }
     rt.drawn = true;
     rt.resolved = false;
+}
+
+// FSR
+
+// the render scale without FSR; with it the output's, as the scene alone draws at the render resolution
+float VulkanBackend::BaseScale() const {
+    float scale = app::RenderScale(guest_h_);
+    if (!Fsr()) return scale;
+    // the output's height in whole pixels, so the upscaled scene matches the targets the HUD draws on
+    float out_h = std::round(scale * float(guest_h_) * 100.0f / float(app::Get().render_percent));
+    return out_h / float(guest_h_);
+}
+
+float VulkanBackend::SceneScale() const {
+    if (!Fsr()) return BaseScale();
+    uint32_t percent = std::clamp(app::Get().render_percent, fsr::kMinPercent, fsr::kMaxPercent);
+    // whole scene pixels in height, so a mode's own size lands exactly (a third of 2160 is 720)
+    float out_h = BaseScale() * float(guest_h_);
+    return std::round(out_h * fsr::SceneFraction(percent)) / float(guest_h_);
+}
+
+// a scene target cleared at its first use each present, as the game cleared its output before the scene
+Target* VulkanBackend::SceneCleared(Target* t) {
+    if (!UpscaledScene(*t)) return t;
+    if (std::exchange(scene_cleared_[TargetMapKey(t->data, t->depth)], presents_) != presents_) {
+        ClearWhole(t->img, t->depth);
+    }
+    return t;
+}
+
+// a view of the scene; the first opens it, with FSR drawn at the render resolution up to SceneEnd
+void VulkanBackend::OpenScene(const State& s, const SceneView& v) {
+    // a view drawn into a texture is no part of the scene
+    const Target* rt = EnsureTarget(s.rt, false);
+    if (!rt || !SceneTarget(*rt)) return;
+    bool open = taa_frame_.Open();
+    bool fsr = Fsr();
+    taa_frame_.View(v, s.viewport, presents_, fsr ? scale_ / scene_scale_ : 1.0f);
+    if (!open && taa_frame_.Open()) upscaling_ = fsr;
+}
+
+// FSR's input at the scene's size, its output at the output's
+bool VulkanBackend::EnsureUpscaleImages(const Target& rt, const Target& out) {
+    bool in_sized = fsr_in_.image && fsr_in_.w == rt.w && fsr_in_.h == rt.h;
+    if (!in_sized && !CreatePassImage(fsr_in_, kUpscaledFormat, rt.w, rt.h)) return false;
+    if (upscaled_.image && upscaled_.w == out.w && upscaled_.h == out.h) return true;
+    Retire(upscaled_);
+    if (CreateImage({Vk(kUpscaledFormat), out.w, out.h, kStorageUsage}, upscaled_)) return true;
+    LOGE("vulkan: no %ux%u FSR output", out.w, out.h);
+    return false;
+}
+
+// the scene's colour upscaled into the output surface's own target and sharpened, its depth beside it; the HUD draws
+// over that at the output's scale
+bool VulkanBackend::UpscaleScene(const State& s, Target& rt, Target& ds, bool reset) {
+    Target* out = EnsureTarget(s.rt, false);
+    Target* out_ds = EnsureTarget(s.zs, true);
+    if (!out || !out_ds || !EnsureUpscaleImages(rt, *out)) return false;
+    // the colour in a float format, which FSR reads whatever the scene's is
+    Transition(rt.img, kReadOnly);
+    SetBlitTarget(fsr_in_);
+    const float all[4] = {0, 0, 1, 1};
+    Blit(rt.img.view, all, {.alpha = true, .rtv = kUpscaledFormat});
+    Image& motion = taa_.img[kTaaMotion];
+    fsr::Frame f;
+    f.color = FsrImage(fsr_in_);
+    f.depth = FsrImage(ds.img);
+    f.motion = FsrImage(motion);
+    f.output = FsrImage(upscaled_);
+    taa_frame_.Camera(f.near_plane, f.far_plane, f.fov_y);
+    f.jitter[0] = taa_frame_.Jitter()[0];
+    f.jitter[1] = taa_frame_.Jitter()[1];
+    f.reset = reset;
+    f.index = presents_;
+    for (Image* i : {&fsr_in_, &ds.img, &motion}) Transition(*i, kShaderRead);
+    Transition(upscaled_, kStorage);
+    EndRendering();
+    bool ok = fsr::Upscale(Cmd(), f);
+    ok = ok && DrawUpscaled(rt, *out, "cas");
+    // the scene stretched over the output unsharpened, so the frame still shows
+    if (!ok) DrawUpscaled(rt, *out, "stretch");
+    UpscaleDepth(ds, *out_ds);
+    return ok;
+}
+
+// kCasPass's entry into out from FSR's output, its alpha from the scene
+bool VulkanBackend::DrawUpscaled(Target& rt, Target& out, const char* entry) {
+    const float* j = taa_frame_.Jitter();
+    float p[kCasConstants];
+    CasConstants(j[0] / float(rt.w), j[1] / float(rt.h), p);
+    TaaPass pass{.hlsl = CasHlsl(),
+                 .entry = entry,
+                 .out = &out.img,
+                 .rect = {0, 0, LONG(out.w), LONG(out.h)},
+                 .src = {&upscaled_, &rt.img},
+                 .p = p,
+                 .floats = kCasConstants};
+    if (!DrawTaaPass(pass)) return false;
+    out.drawn = true;
+    out.resolved = false;
+    return true;
+}
+
+// the scene's depth stretched over the output's, for what draws over the upscaled scene; its stencil starts cleared
+void VulkanBackend::UpscaleDepth(Target& ds, Target& out) {
+    VkPipeline p = EnsurePassPipeline({kDepthHlsl, "vs", "psmain", VK_FORMAT_UNDEFINED, out.samples});
+    if (!p) return;
+    ClearWhole(out.img, true);
+    Transition(ds.img, kReadOnly);
+    BeginRendering(nullptr, &out.img);
+    SetFullViewport(out.w, out.h);
+    const VkImageView views[kStages] = {ds.img.view};
+    const float none[4] = {};
+    DrawFullScreen(p, none, sizeof(none), views);
+    out.drawn = true;
 }
 
 void VulkanBackend::Present(const Surface& front) {
@@ -3750,6 +3927,7 @@ void VulkanBackend::Present(const Surface& front) {
     }
     // a scene still open when the frame is shown was never resolved
     if (taa_frame_.Close()) taa_frame_.Resolved(false);
+    upscaling_ = false;
     DetectHdr();
     ResizeSwap();
     Target* t = EnsureTarget(front, false);
@@ -3786,15 +3964,18 @@ void VulkanBackend::WaitGpuFrame(uint64_t n) { WaitValue(present_value_[n % (kFr
 
 void VulkanBackend::ApplySettings() {
     if (texturedumper::Update()) ReleasePackTextures();
-    float want = app::RenderScale(guest_h_);
+    float want = BaseScale();
+    float scene = SceneScale();
     uint32_t msaa = msaa_;
     if (game::Opt().msaa != msaa_set_) {
         msaa_set_ = game::Opt().msaa;
         msaa = Samples(msaa_set_);
     }
-    if (std::fabs(want - scale_) <= 1e-4f && msaa == msaa_) return;
+    bool scaled = std::fabs(want - scale_) > 1e-4f || std::fabs(scene - scene_scale_) > 1e-4f;
+    if (!scaled && msaa == msaa_) return;
     ReleaseTargets();
     scale_ = want;
+    scene_scale_ = scene;
     msaa_ = msaa;
 }
 

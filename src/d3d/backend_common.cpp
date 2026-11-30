@@ -17,6 +17,7 @@
 #include "common/options.h"
 #include "core/diag.h"
 #include "core/log.h"
+#include "d3d/cas_shader.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
 
@@ -1346,6 +1347,19 @@ void LogTaa(const char* what) {
     if (what == last) return;
     last = what;
     LOGR("TAA: %s", what);
+}
+
+const char* CasHlsl() {
+    static const std::string hlsl = std::string(kCasDefines) + kFfxA + kCasLoad + kFfxCas + kCasPass;
+    return hlsl.c_str();
+}
+
+void CasConstants(float shift_x, float shift_y, float out[kCasConstants]) {
+    // AMD's default sharpness, the least ringing
+    constexpr float kSharpness = 0.0f;
+    // const1 as bits: -1 / lerp(8, 5, sharpness), its half pair unused, then 8
+    const float p[kCasConstants] = {-1.0f / std::lerp(8.0f, 5.0f, kSharpness), 0, 8, 0, shift_x, shift_y, 0, 0};
+    std::copy(p, p + kCasConstants, out);
 }
 
 app::Renderer Renderer(app::Renderer setting) { return setting; }
