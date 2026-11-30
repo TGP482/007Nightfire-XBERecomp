@@ -506,6 +506,15 @@ at = 0xCD005
 call = "TurretPieceHolds"
 on_true = 0xCD08F
 
+# a mounted turret's aim sways at its 60 fps speed (src/game/turret_sway.cpp)
+[[hook]]
+at = 0x280F6
+call = "TurretSwayEase"
+
+[[hook]]
+at = 0x2810B
+call = "TurretSwayEase"
+
 # a flash grenade blinds for its time at any frame rate (src/game/flash_grenade.cpp)
 [[hook]]
 at = 0x22750
