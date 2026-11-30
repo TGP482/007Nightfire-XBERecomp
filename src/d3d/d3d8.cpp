@@ -23,6 +23,7 @@
 #include "common/aspect.h"
 #include "common/options.h"
 #include "core/diag.h"
+#include "d3d/d3d8.h"
 #include "d3d/occlusion.h"
 #include "d3d/simple_dirty.h"
 #include "d3d/visibility.h"
@@ -371,6 +372,17 @@ void BoxToWide(bool on, float side) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     uint32_t colour = std::bit_cast<uint32_t>(side);
     if (g_backend) g_backend->Clear(g_state, 0, nullptr, gpu::kClearWideBox, colour, 0, on ? 1 : 0);
+}
+
+void SceneBegin(const gpu::SceneView& v) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    const auto* rects = reinterpret_cast<const uint8_t*>(&v);
+    if (g_backend) g_backend->Clear(g_state, gpu::kSceneViewRects, rects, gpu::kClearSceneView, 0, 0, 0);
+}
+
+void SceneEnd() {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    if (g_backend) g_backend->Clear(g_state, 0, nullptr, gpu::kClearSceneEnd, 0, 0, 0);
 }
 
 }  // namespace d3d

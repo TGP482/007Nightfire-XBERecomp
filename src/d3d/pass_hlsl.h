@@ -1,6 +1,6 @@
 #pragma once
 
-// HLSL of the renderers' own full screen passes: blits, depth copies, HDR10 output, SMAA, ambient occlusion
+// HLSL of the renderers' own full screen passes: blits, depth copies, HDR10 output, SMAA, ambient occlusion, TAA
 namespace gpu {
 
 inline constexpr const char* kBlitHlsl = R"(
@@ -270,6 +270,133 @@ float4 occlusion_apply(float4 pos : SV_Position) : SV_Target {
     float z, a = Smooth(pos.xy, z);
     float fogged = fog.z * saturate(fog.x * z + fog.y);
     return float4(lerp(a, 1, fogged).xxx, 1);
+}
+)";
+
+// TAA's motion over a view of the scene: what the draws wrote, else its depth reprojected into last frame's view
+// (TaaFrame::MotionConstants)
+inline constexpr const char* kMotionHlsl = R"(
+cbuffer P : register(b1) {
+    row_major float4x4 reproject;  // this frame's view space to last frame's clip space
+    float4 proj;  // 1 / the projection's x and y scale, its x and y centre
+    float4 zp;    // view z from reversed depth d: x / (1 - d - y), or w / (d + z) when z is set (a w buffer)
+    float4 vp;    // the view in pixels
+    float4 jit;   // the jitter in pixels, then the target's size
+};
+Texture2D<float> depth : register(t0);
+Texture2D<float4> drawn : register(t1);
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    float2 t = float2((id << 1) & 2, id & 2);
+    return float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+// last frame's uv minus this one's; 2 where last frame's camera can't see it
+float2 motion(float4 pos : SV_Position) : SV_Target {
+    int3 p = int3(pos.xy, 0);
+    float2 m = drawn.Load(p).xy;
+    if (m.x < 16384) return m;
+    float d = depth.Load(p);
+    float z = zp.z != 0 ? zp.w / (d + zp.z) : zp.x / (1 - d - zp.y);
+    // where the unjittered view drew this pixel's point
+    float2 ndc = (pos.xy - jit.xy - vp.xy) / vp.zw * float2(2, -2) + float2(-1, 1);
+    float4 last = mul(reproject, float4((ndc - proj.zw) * proj.xy * z, z, 1));
+    if (last.w <= 0) return 2;
+    return clamp((last.xy / last.w - ndc) * float2(0.5, -0.5) * vp.zw / jit.zw, -2, 2);
+}
+)";
+
+// TAA: the scene blended into its history where its motion carries it back, the history clipped to the scene around
+// each pixel. p0.xy the jitter in uv, p0.z 1 when the history holds nothing
+inline constexpr const char* kTaaHlsl = R"(
+cbuffer P : register(b1) { float4 p0; };
+Texture2D scene : register(t0);
+Texture2D history : register(t1);
+Texture2D<float2> motion : register(t2);
+Texture2D<float4> drawn : register(t3);
+SamplerState ls : register(s0);
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    float2 t = float2((id << 1) & 2, id & 2);
+    return float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+float3 ycocg(float3 c) {
+    return float3(dot(c, float3(0.25, 0.5, 0.25)), dot(c, float3(0.5, 0, -0.5)), dot(c, float3(-0.25, 0.5, -0.25)));
+}
+float3 rgb(float3 c) { return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
+// Catmull Rom from nine bilinear taps, so the history stays sharp as it moves
+float3 history_at(float2 uv, float2 size) {
+    float2 p = uv * size - 0.5;
+    float2 f = frac(p);
+    float2 c = (floor(p) + 0.5) / size;
+    float2 w0 = f * (-0.5 + f * (1 - 0.5 * f));
+    float2 w1 = 1 + f * f * (-2.5 + 1.5 * f);
+    float2 w2 = f * (0.5 + f * (2 - 1.5 * f));
+    float2 w3 = f * f * (-0.5 + 0.5 * f);
+    float2 at[3] = {c - 1 / size, c + w2 / (w1 + w2) / size, c + 2 / size};
+    float2 w[3] = {w0, w1 + w2, w3};
+    float3 r = 0;
+    for (int y = 0; y < 3; y++) {
+        for (int x = 0; x < 3; x++) r += history.SampleLevel(ls, float2(at[x].x, at[y].y), 0).rgb * w[x].x * w[y].y;
+    }
+    return max(r, 0);
+}
+float4 taa(float4 pos : SV_Position) : SV_Target {
+    int2 px = int2(pos.xy);
+    float2 size;
+    scene.GetDimensions(size.x, size.y);
+    float2 uv = pos.xy / size;
+    // alpha holds the game's own masks: the scene's, unjittered
+    float alpha = scene.SampleLevel(ls, uv + p0.xy, 0).a;
+    float3 c = ycocg(scene.Load(int3(px, 0)).rgb);
+    float3 sum = 0;
+    float3 sq = 0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            float3 n = ycocg(scene.Load(int3(clamp(px + int2(x, y), 0, int2(size) - 1), 0)).rgb);
+            sum += n;
+            sq += n * n;
+        }
+    }
+    float2 mv = motion.Load(int3(px, 0));
+    float2 last = uv + mv;
+    if (p0.z > 0 || any(abs(mv) >= 2) || any(last != saturate(last))) return float4(rgb(c), alpha);
+    float3 mean = sum / 9;
+    float3 spread = sqrt(max(sq / 9 - mean * mean, 0)) * 1.25 + 1e-5;
+    float3 h = ycocg(history_at(last, size));
+    float3 v = abs(h - mean) / spread;
+    float out_by = max(v.x, max(v.y, v.z));
+    if (out_by > 1) h = mean + (h - mean) / out_by;
+    // weighted by inverse luma so bright specks don't flicker; a sprite's cover takes the history away, as it moves
+    // with nothing the motion knows
+    float keep = 1 - drawn.Load(int3(px, 0)).z;
+    float wc = 0.1 / (1 + c.x);
+    float wh = 0.9 * keep / (1 + h.x);
+    return float4(rgb((c * wc + h * wh) / (wc + wh)), alpha);
+}
+)";
+
+// TAA's frame sharpened back into the scene: each pixel pushed away from the mean of its four neighbours by p0.x,
+// held inside their range so edges don't ring
+inline constexpr const char* kSharpenHlsl = R"(
+cbuffer P : register(b1) { float4 p0; };
+Texture2D img : register(t0);
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    float2 t = float2((id << 1) & 2, id & 2);
+    return float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+float3 at(int2 p, int2 hi) { return img.Load(int3(clamp(p, 0, hi), 0)).rgb; }
+float4 sharpen(float4 pos : SV_Position) : SV_Target {
+    int2 size;
+    img.GetDimensions(size.x, size.y);
+    int2 p = int2(pos.xy);
+    int2 hi = size - 1;
+    float4 c = img.Load(int3(p, 0));
+    float3 l = at(p - int2(1, 0), hi);
+    float3 r = at(p + int2(1, 0), hi);
+    float3 u = at(p - int2(0, 1), hi);
+    float3 d = at(p + int2(0, 1), hi);
+    float3 lo = min(c.rgb, min(min(l, r), min(u, d)));
+    float3 most = max(c.rgb, max(max(l, r), max(u, d)));
+    float3 mean = (l + r + u + d) * 0.25;
+    return float4(clamp(c.rgb + (c.rgb - mean) * p0.x, lo, most), c.a);
 }
 )";
 

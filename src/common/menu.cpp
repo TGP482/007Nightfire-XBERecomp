@@ -99,7 +99,7 @@ constexpr std::pair<ImGuiCol, ImVec4> kPanelColors[] = {
 };
 
 constexpr uint32_t kMsaaValues[] = {0, 2, 4, 8};
-const char* const kMsaaNames[] = {"OFF", "2x", "4x", "8x"};
+const char* const kMsaaNames[] = {"OFF", "2X MSAA", "4X MSAA", "8X MSAA"};
 constexpr uint32_t kAoValues[] = {0, 1, 2};
 const char* const kAoNames[] = {"OFF", "SSAO", "GTAO"};
 constexpr uint32_t kAnisoValues[] = {0, 2, 4, 8, 16};
@@ -363,7 +363,18 @@ std::string StepFpsCounter(Settings&, int step) {
     return OnOff(on);
 }
 
-std::string StepMsaa(Settings&, int step) { return kMsaaNames[StepTable(kMsaaValues, game::Opt().msaa, step)]; }
+// MSAA's sample counts, then TAA
+std::string StepAntiAliasing(Settings&, int step) {
+    game::Options& o = game::Opt();
+    constexpr int kTaa = int(std::size(kMsaaValues));
+    int i = o.taa ? kTaa : NearestIndex(kMsaaValues, o.msaa);
+    if (step) {
+        i = StepIndex(i, step, kTaa + 1);
+        o.taa = i == kTaa;
+        o.msaa = o.taa ? 0 : kMsaaValues[i];
+    }
+    return o.taa ? "TAA" : kMsaaNames[i];
+}
 
 std::string StepAo(Settings&, int step) {
     return kAoNames[StepTable(kAoValues, game::Opt().ambient_occlusion, step)];
@@ -637,7 +648,7 @@ enum RowId {
     kFovRow,
     kViewmodelFovRow,
     kFmvScaleRow,
-    kMsaaRow,
+    kAntiAliasingRow,
     kSmaaRow,
     kAoRow,
     kHdrOutputRow,
@@ -695,7 +706,7 @@ constexpr StepFn kSteps[] = {
     StepFov<&game::Options::fov>,
     StepFov<&game::Options::viewmodel_fov>,
     StepFmvScale,
-    StepMsaa,
+    StepAntiAliasing,
     StepToggle<&game::Options::smaa>,
     StepAo,
     StepHdrOutput,
@@ -765,7 +776,7 @@ constexpr Row kSettingsRows[] = {
     {Kind::Heading, -1, "GRAPHICS"},
     {Kind::Value, kRendererRow, "RENDERER"},
     {Kind::Value, kAoRow, "AMBIENT OCCLUSION"},
-    {Kind::Value, kMsaaRow, "MSAA"},
+    {Kind::Value, kAntiAliasingRow, "ANTI ALIASING"},
     {Kind::Value, kSmaaRow, "SMAA"},
     {Kind::Value, kAnisoRow, "ANISOTROPIC FILTERING"},
     {Kind::Heading, -1, "GENERAL"},
@@ -1039,6 +1050,7 @@ void RestoreDefaults(int page) {
     game::Opt().hdr_output = game::Options{}.hdr_output;
     game::Opt().colour_blind = game::Options{}.colour_blind;
     game::Opt().msaa = game::Options{}.msaa;
+    game::Opt().taa = game::Options{}.taa;
     game::Opt().smaa = game::Options{}.smaa;
     game::Opt().ambient_occlusion = game::Options{}.ambient_occlusion;
     game::Opt().pause_on_focus_loss = game::Options{}.pause_on_focus_loss;

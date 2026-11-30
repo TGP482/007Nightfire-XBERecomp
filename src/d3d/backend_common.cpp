@@ -4,11 +4,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
 #include <iterator>
+#include <utility>
 
 #include "app/app.h"
 #include "common/aspect.h"
@@ -41,6 +43,8 @@ constexpr uint64_t kDeclarationSalt = 0x10000;    // fixed function seed, above 
 constexpr uint64_t kPretransformedSalt = 0x5A5A;  // screen space fixed function vertices, apart from untransformed
 constexpr uint64_t kQuadSalt = 0xC3C30000;        // the QuadHlsl variant, apart from the plain shader
 constexpr uint64_t kSpriteSalt = 0x3C3C0000;      // the SpriteSizeHlsl variant
+constexpr uint64_t kMotionSalt = 0x3C3C00000000;  // the MotionVertexHlsl variant
+constexpr uint64_t kSceneOutputSalt = 0xA5A50000;  // pixel shaders by SceneOutput
 
 // a point sprite's program hands its point size to SpriteHlsl in tc3, whose coordinates the sprite makes
 std::string SpriteSizeHlsl(std::string s) {
@@ -477,6 +481,7 @@ uint64_t VertexKey(const State& s, const Assembled& a, const DrawShaders& sh) {
     if (!sh.prog && a.pretransformed) vkey ^= kPretransformedSalt;
     if (sh.quad) vkey ^= kQuadSalt;
     if (sh.sprite) vkey ^= kSpriteSalt;
+    if (sh.output == SceneOutput::Motion) vkey ^= kMotionSalt;
     if (!sh.prog) vkey = Hash(&sh.fk, sizeof(sh.fk), vkey);
     return vkey;
 }
@@ -484,9 +489,18 @@ uint64_t VertexKey(const State& s, const Assembled& a, const DrawShaders& sh) {
 std::string VertexHlsl(const State& s, const Assembled& a, const DrawShaders& sh) {
     if (sh.prog) {
         std::string src = VertexProgramHlsl(s.vs->program, a.regs, a.decode);
+        if (sh.output == SceneOutput::Motion) return MotionVertexHlsl(std::move(src));
         return sh.sprite ? SpriteSizeHlsl(std::move(src)) : src;
     }
     return FixedVertexHlsl(a.regs, a.pretransformed, a.decode, sh.fk);
+}
+
+std::string DrawPixelHlsl(const PixelKey& pk, const DrawShaders& sh) {
+    return ScenePixelHlsl(PixelHlsl(pk), sh.output);
+}
+
+uint64_t PixelShaderKey(const PixelKey& pk, const DrawShaders& sh) {
+    return Hash(&pk, sizeof(pk)) ^ kSceneOutputSalt * uint64_t(sh.output);
 }
 
 std::string InsertReversedClip(std::string s) {
@@ -959,7 +973,7 @@ void EndDrawLine(CaptureLog& cap, const State& s, const Assembled& a, uint32_t c
 void CaptureShaders(CaptureLog& cap, const State& s, const Assembled& a, const DrawShaders& sh, const PixelKey& pk) {
     std::string src = InsertReversedClip(VertexHlsl(s, a, sh));
     CaptureShader(cap, "vs", sh.vkey, sh.quad ? QuadHlsl(std::move(src)) : src);
-    CaptureShader(cap, "ps", sh.pkey, PixelHlsl(pk));
+    CaptureShader(cap, "ps", sh.pkey, DrawPixelHlsl(pk, sh));
 }
 
 // top down 32 bit
@@ -979,6 +993,345 @@ void WriteBmp(const CaptureLog& cap, const char* name, const std::vector<uint8_t
     fwrite(hd, 1, kBmpHeaderBytes, f);
     fwrite(px.data(), 1, px.size(), f);
     fclose(f);
+}
+
+// TAA
+
+namespace {
+
+constexpr uint32_t kTaaPhases = 8;  // jitter positions before they repeat
+constexpr uint32_t kVsConstantFloats = 192 * 4;
+// the console's D3DCMP_EQUAL and D3DBLEND_SRCALPHA
+constexpr uint32_t kZEqual = 0x202;
+constexpr uint32_t kSrcAlpha = 0x302;
+
+// The SDK's program HLSL, as MotionVertexHlsl cuts it: the prologue's first and last lines, then the epilogue's start
+constexpr const char* kPrologueStart = "    int a0 = 0;\n";
+constexpr const char* kPrologueEnd =
+    "    float4 oT0 = float4(0, 0, 0, 1), oT1 = float4(0, 0, 0, 1), oT2 = float4(0, 0, 0, 1), oT3 = float4(0, 0, 0, 1);\n";
+constexpr const char* kEpilogueStart = "    VOut o;\n";
+constexpr const char* kVertexConstants = "cbuffer VC : register(b0) { float4 c[192]; };\n";
+constexpr const char* kFogOut = "    float fogamt : TEXCOORD4;\n";
+constexpr const char* kPositionOut = "    o.pos = q;\n";
+constexpr const char* kPixelMain = "float4 main(VOut i, bool front : SV_IsFrontFace) : SV_Target {\n";
+constexpr const char* kPixelReturn = "return outc;\n}\n";
+
+// last frame's constants after this frame's, then 1 in matched.x when the draw matched one
+constexpr const char* kMotionConstantsHlsl =
+    "cbuffer VC : register(b0) { float4 c[192]; float4 cp[192]; float4 matched; };\n";
+constexpr const char* kMotionOutHlsl = "    float4 mcur : TEXCOORD6;\n    float4 mprev : TEXCOORD7;\n";
+// last frame's position to clip space as the epilogue takes this frame's; mprev.z carries matched
+constexpr const char* kMotionPositionHlsl = R"(    o.mcur = q;
+    precise float4 mp = prev;
+    mp.w = mp.w == 0 ? 1 : magclamp(mp.w);
+    o.mprev = float4((mp.x * 2 / surf.x - 1) * mp.w, (1 - mp.y * 2 / surf.y) * mp.w, matched.x, mp.w);
+)";
+// last frame's uv minus this one's; kNoMotion unmatched, 2 behind last frame's camera
+constexpr const char* kMotionPixelHlsl = R"(float2 Motion(VOut i) {
+    if (i.mprev.z == 0) return 32768;
+    if (i.mprev.w <= 0) return 2;
+    return (i.mprev.xy / i.mprev.w - i.mcur.xy / i.mcur.w) * float2(0.5, -0.5);
+}
+)";
+constexpr const char* kSceneMainHlsl =
+    "float4 main(VOut i, bool front : SV_IsFrontFace, out float4 scene_out : SV_Target1) : SV_Target {\n";
+
+bool Replace(std::string& s, const char* at, const std::string& with) {
+    size_t p = s.find(at);
+    if (p == std::string::npos) return false;
+    s.replace(p, std::strlen(at), with);
+    return true;
+}
+
+bool Identifier(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
+
+// the body with its constant reads moved to last frame's bank
+std::string LastFrameBody(std::string body) {
+    for (size_t p = body.find("c["); p != std::string::npos; p = body.find("c[", p + 1)) {
+        if (p > 0 && Identifier(body[p - 1])) continue;
+        body.replace(p, 2, "cp[");
+    }
+    return body;
+}
+
+void Multiply(const float a[16], const float b[16], float out[16]) {
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < 4; c++) {
+            float v = 0;
+            for (int k = 0; k < 4; k++) v += a[r * 4 + k] * b[k * 4 + c];
+            out[r * 4 + c] = v;
+        }
+    }
+}
+
+// Gauss Jordan with partial pivoting
+bool Invert(const float m[16], float out[16]) {
+    double a[4][8];
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < 4; c++) {
+            a[r][c] = m[r * 4 + c];
+            a[r][c + 4] = r == c ? 1 : 0;
+        }
+    }
+    for (int c = 0; c < 4; c++) {
+        int pivot = c;
+        for (int r = c + 1; r < 4; r++) {
+            if (std::fabs(a[r][c]) > std::fabs(a[pivot][c])) pivot = r;
+        }
+        if (std::fabs(a[pivot][c]) < 1e-12) return false;
+        std::swap(a[c], a[pivot]);
+        double inv = 1 / a[c][c];
+        for (double& v : a[c]) v *= inv;
+        for (int r = 0; r < 4; r++) {
+            if (r == c) continue;
+            double f = a[r][c];
+            for (int k = 0; k < 8; k++) a[r][k] -= f * a[c][k];
+        }
+    }
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < 4; c++) out[r * 4 + c] = float(a[r][c + 4]);
+    }
+    return true;
+}
+
+// clip w is view z, and x and y scale with nothing but view x and y and z
+bool Perspective(const float p[16]) {
+    bool w_is_z = p[12] == 0 && p[13] == 0 && p[14] == 1 && p[15] == 0;
+    return w_is_z && p[0] != 0 && p[5] != 0 && p[1] == 0 && p[4] == 0;
+}
+
+// the radical inverse of i in base b, 0 to 1
+float Halton(uint32_t i, uint32_t b) {
+    float f = 1;
+    float r = 0;
+    for (; i; i /= b) {
+        f /= float(b);
+        r += f * float(i % b);
+    }
+    return r;
+}
+
+// summed distance of two constant banks, given up once past limit; a bank's NaN counts as far
+float Gap(const float* a, const float* b, float limit) {
+    constexpr float kFar = 1e30f;
+    float sum = 0;
+    for (uint32_t i = 0; i < kVsConstantFloats && sum < limit; i++) {
+        if (std::memcmp(a + i, b + i, 4) == 0) continue;
+        float d = std::fabs(a[i] - b[i]);
+        sum += d == d ? d : kFar;
+    }
+    return sum;
+}
+
+// the index contents, as the render thread hands each frame a fresh copy
+uint64_t IndexHash(const DrawRange& r) { return r.indices ? Hash(r.indices, size_t(r.count) * 2) : 0; }
+
+// the same mesh and program each frame
+uint64_t MotionSignature(const State& s, const DrawRange& r) {
+    uint64_t parts[8] = {s.vs->hash, IndexHash(r), uint64_t(r.prim) << 32 | r.start, r.count, s.base_vertex};
+    for (size_t i = 0; i < 3; i++) parts[5 + i] = uint64_t(s.streams[i].vb) << 32 | s.streams[i].stride;
+    return Hash(parts, sizeof(parts));
+}
+
+// a draw's mesh alone: the passes layered over a surface share it
+uint64_t GeometryKey(const State& s, const DrawRange& r) {
+    const auto& st = s.streams[0];
+    uint64_t parts[5] = {IndexHash(r), uint64_t(r.prim) << 32 | r.start, r.count, s.base_vertex,
+                         uint64_t(st.vb) << 32 | st.stride};
+    return Hash(parts, sizeof(parts));
+}
+
+}  // namespace
+
+std::string MotionVertexHlsl(std::string s) {
+    size_t prologue = s.find(kPrologueStart);
+    size_t body = s.find(kPrologueEnd);
+    size_t epilogue = s.find(kEpilogueStart);
+    bool cut = prologue != std::string::npos && body != std::string::npos && epilogue != std::string::npos;
+    if (cut) body += std::strlen(kPrologueEnd);
+    if (!cut || epilogue < body) {
+        LOGE("renderer: a vertex shader no longer fits MotionVertexHlsl");
+        return s;
+    }
+    // the program again over last frame's constants, in a scope of its own, its position kept in prev
+    std::string declarations = s.substr(prologue, body - prologue);
+    std::string last = LastFrameBody(s.substr(body, epilogue - body));
+    s.insert(epilogue, "    precise float4 prev = oPos;\n    {\n" + declarations + last + "    prev = oPos;\n    }\n");
+    bool fits = Replace(s, kVertexConstants, kMotionConstantsHlsl);
+    fits = fits && Replace(s, kFogOut, std::string(kFogOut) + kMotionOutHlsl);
+    fits = fits && Replace(s, kPositionOut, std::string(kPositionOut) + kMotionPositionHlsl);
+    if (!fits) LOGE("renderer: a vertex shader no longer fits MotionVertexHlsl");
+    return s;
+}
+
+std::string ScenePixelHlsl(std::string s, SceneOutput out) {
+    if (out == SceneOutput::None) return s;
+    std::string first = "    scene_out = 0;\n";
+    if (out == SceneOutput::Motion) {
+        Replace(s, kFogOut, std::string(kFogOut) + kMotionOutHlsl);
+        first = "    scene_out = float4(Motion(i), 0, 0);\n";
+    }
+    std::string main = out == SceneOutput::Motion ? std::string(kMotionPixelHlsl) + kSceneMainHlsl : kSceneMainHlsl;
+    bool fits = Replace(s, kPixelMain, main + first);
+    if (out != SceneOutput::Motion) {
+        // the most of any sprite stays, by the pipeline's blend; capped so some history is always kept
+        const char* cover = out == SceneOutput::CoverAlpha ? "outc.a" : "max(outc.r, max(outc.g, outc.b))";
+        size_t at = s.rfind(kPixelReturn);
+        fits = fits && at != std::string::npos;
+        if (fits) s.insert(at, std::string("scene_out = float4(0, 0, min(saturate(") + cover + "), 0.9), 0);\n");
+    }
+    if (!fits) LOGE("renderer: a pixel shader no longer fits ScenePixelHlsl");
+    return s;
+}
+
+void MotionHistory::Begin() {
+    now_ ^= 1;
+    Frame& f = frames_[now_];
+    f.constants.clear();
+    f.taken.clear();
+    f.by_signature.clear();
+}
+
+const float* MotionHistory::Match(uint64_t signature, const float* constants) {
+    Frame& f = frames_[now_];
+    f.by_signature[signature].push_back(uint32_t(f.taken.size()));
+    f.taken.push_back(false);
+    f.constants.insert(f.constants.end(), constants, constants + kVsConstantFloats);
+    Frame& last = frames_[now_ ^ 1];
+    auto it = last.by_signature.find(signature);
+    if (it == last.by_signature.end()) return nullptr;
+    uint32_t best = UINT32_MAX;
+    float best_gap = INFINITY;
+    for (uint32_t i : it->second) {
+        if (last.taken[i]) continue;
+        float gap = Gap(constants, &last.constants[size_t(i) * kVsConstantFloats], best_gap);
+        if (gap >= best_gap) continue;
+        best_gap = gap;
+        best = i;
+    }
+    if (best == UINT32_MAX) return nullptr;
+    last.taken[best] = true;
+    return &last.constants[size_t(best) * kVsConstantFloats];
+}
+
+void TaaFrame::View(const SceneView& v, const Viewport& viewport, uint64_t present) {
+    if (!open_) {
+        // one scene a present: a view drawn after the resolve stays unjittered
+        if (present == scene_present_) return;
+        open_ = true;
+        scene_present_ = present;
+        uint32_t n = phase_++ % kTaaPhases + 1;
+        jitter_[0] = Halton(n, 2) - 0.5f;
+        jitter_[1] = Halton(n, 3) - 0.5f;
+        views_.clear();
+        draws_.Begin();
+        surfaces_.clear();
+        motion_draws_ = 0;
+        matched_ = 0;
+    }
+    for (ViewDraw& d : views_) {
+        if (d.view.id != v.id) continue;
+        d = {v, viewport};
+        return;
+    }
+    views_.push_back({v, viewport});
+}
+
+bool TaaFrame::Close() { return std::exchange(open_, false); }
+
+void TaaFrame::Resolved(bool ok) {
+    resolved_present_ = ok ? scene_present_ : UINT64_MAX;
+    last_.clear();
+    if (!ok) return;
+    for (const ViewDraw& d : views_) last_[d.view.id] = d.view;
+}
+
+bool TaaFrame::Reset() const {
+    if (resolved_present_ == UINT64_MAX || scene_present_ - resolved_present_ > 1) return true;
+    for (const ViewDraw& d : views_) {
+        if (!last_.count(d.view.id)) return true;
+    }
+    return false;
+}
+
+SceneOutput TaaFrame::Output(const State& s, const DrawShaders& sh, const Assembled& a, const DrawRange& r) {
+    if (!open_ || !s.rs[kRsZEnable]) return SceneOutput::None;
+    uint64_t geometry = GeometryKey(s, r);
+    if (SimpleState(s, kMZWriteEnable)) {
+        surfaces_.insert(geometry);
+        LatchDepth(s, sh.prog);
+        // points go through a geometry shader, which hands on the plain outputs alone
+        bool program = sh.prog && !sh.sprite && a.topology != Topology::Points;
+        return program ? SceneOutput::Motion : SceneOutput::None;
+    }
+    // blended over the depth without writing it; EQUAL passes light a surface already drawn, and so do passes
+    // layered over a surface's own mesh
+    bool sprite = SimpleState(s, kMBlendEnable) && SimpleState(s, kMZFunc) != kZEqual;
+    if (!sprite || surfaces_.count(geometry)) return SceneOutput::None;
+    return SimpleState(s, kMSrcBlend) == kSrcAlpha ? SceneOutput::CoverAlpha : SceneOutput::CoverColour;
+}
+
+const float* TaaFrame::Match(const State& s, const DrawRange& r) {
+    const float* last = draws_.Match(MotionSignature(s, r), s.vsc[0].data());
+    motion_draws_++;
+    matched_ += last != nullptr;
+    return last;
+}
+
+void TaaFrame::LatchDepth(const State& s, bool program) {
+    w_buffer_ = s.rs[kRsZEnable] == kZUseW;
+    if (w_buffer_) w_range_ = DrawWRange(s, program);
+}
+
+// kMotionHlsl's reproject, proj, zp, vp and jit
+bool TaaFrame::MotionConstants(size_t i, const TargetBase& rt, float out[kMotionConstants]) const {
+    const ViewDraw& d = views_[i];
+    const float* p = d.view.projection;
+    const Viewport& vp = d.viewport;
+    float zr = vp.max_z - vp.min_z;
+    float inverse[16];
+    if (!Perspective(p) || zr <= 0 || d.view.clip_scale == 0 || !Invert(d.view.camera, inverse)) return false;
+    auto it = last_.find(d.view.id);
+    const SceneView& last = Reset() || it == last_.end() ? d.view : it->second;
+    // this frame's view space to last frame's clip space
+    float last_clip[16];
+    Multiply(last.projection, last.camera, last_clip);
+    Multiply(last_clip, inverse, out);
+    out[16] = 1 / p[0];
+    out[17] = 1 / p[5];
+    out[18] = p[2];
+    out[19] = p[6];
+    // view z from reversed depth d: x / (1 - d - y), or a w buffer's w / (d + z), clip w being view z times clip_scale
+    float* zp = out + 20;
+    if (w_buffer_) {
+        float scale = w_range_.near_w / (w_range_.far_w - w_range_.near_w);
+        zp[0] = 0;
+        zp[1] = 0;
+        zp[2] = scale;
+        zp[3] = scale * w_range_.far_w / d.view.clip_scale;
+    } else {
+        zp[0] = p[11] * zr;
+        zp[1] = vp.min_z + p[10] * zr;
+        zp[2] = 0;
+        zp[3] = 0;
+    }
+    RECT r = ScaledViewportRect(vp, rt);
+    out[24] = float(r.left);
+    out[25] = float(r.top);
+    out[26] = float(r.right - r.left);
+    out[27] = float(r.bottom - r.top);
+    out[28] = jitter_[0];
+    out[29] = jitter_[1];
+    out[30] = float(rt.w);
+    out[31] = float(rt.h);
+    return out[26] > 0 && out[27] > 0;
+}
+
+void LogTaa(const char* what) {
+    static std::string last;
+    if (what == last) return;
+    last = what;
+    LOGR("TAA: %s", what);
 }
 
 app::Renderer Renderer(app::Renderer setting) { return setting; }

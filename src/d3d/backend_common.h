@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -26,6 +27,7 @@
 #include "gpu/target.h"
 #include "gpu/texture.h"
 #include "gpu/vertex.h"
+#include "d3d/d3d8.h"
 #include "d3d/pass_hlsl.h"
 
 namespace gpu {
@@ -150,12 +152,22 @@ struct UsedTarget {
     uint64_t frame = UINT64_MAX;
 };
 
+// what a scene draw writes beside its colour for TAA
+enum class SceneOutput : uint32_t {
+    None,
+    Motion,       // its motion, from its program run over last frame's constants too
+    CoverAlpha,   // a sprite blended by its alpha: how much of the pixel it covers
+    CoverColour,  // a sprite added as bright as it is
+};
+
 // a draw's shaders: what they are made from, their cache keys, the hashes Compile returned and the compiled blobs
 struct DrawShaders {
     bool prog = false;  // a vertex program, else the fixed function pipeline
     bool quad = false;
     bool fixed_transform = false;  // fixed function on untransformed vertices: the shader reads matrices and lights
     bool sprite = false;           // a program's points drawn as point sprites (SpriteHlsl)
+    SceneOutput output = SceneOutput::None;
+    const float* last = nullptr;  // SceneOutput::Motion: last frame's vertex constants of the draw it matched
     FixedKey fk;
     uint64_t vkey = 0;
     uint64_t vh = 0;
@@ -298,6 +310,9 @@ DrawShaders ClassifyShaders(const State& s, const Assembled& a, uint32_t count);
 void EnsureProgramHash(const State& s);
 uint64_t VertexKey(const State& s, const Assembled& a, const DrawShaders& sh);
 std::string VertexHlsl(const State& s, const Assembled& a, const DrawShaders& sh);
+// the pixel shader with what sh.output writes beside its colour, and its cache key
+std::string DrawPixelHlsl(const PixelKey& pk, const DrawShaders& sh);
+uint64_t PixelShaderKey(const PixelKey& pk, const DrawShaders& sh);
 // every vertex shader writes its depth reversed through ReversedClip
 std::string InsertReversedClip(std::string s);
 std::string SpriteHlsl();
@@ -363,5 +378,92 @@ void EndDrawLine(CaptureLog& cap, const State& s, const Assembled& a, uint32_t c
 void CaptureShaders(CaptureLog& cap, const State& s, const Assembled& a, const DrawShaders& sh, const PixelKey& pk);
 // BGRA rows w x h as name.bmp
 void WriteBmp(const CaptureLog& cap, const char* name, const std::vector<uint8_t>& px, uint32_t w, uint32_t h);
+
+// TAA: the frame's scene and its views, the jitter its draws take, the motion they write beside their colour and
+// the constants of the passes that resolve it
+constexpr DXGI_FORMAT kMotionFormat = DXGI_FORMAT_R16G16_FLOAT;
+// what the scene's draws wrote: their motion in red and green, the sprites' cover in blue
+constexpr DXGI_FORMAT kDrawnMotionFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+constexpr float kNoMotion = 32768;  // the drawn motion's clear and an unmatched draw's: the depth is reprojected there
+constexpr uint32_t kMotionConstants = 32;  // kMotionHlsl's, a view
+constexpr float kSharpness = 0.5f;         // kSharpenHlsl's
+
+// a draw's primitives as Backend::Draw takes them
+struct DrawRange {
+    uint32_t prim;
+    uint32_t start;
+    uint32_t count;
+    const uint8_t* indices;
+};
+
+// the motion variant of a program's vertex shader, with last frame's constants after its own (MotionHistory)
+std::string MotionVertexHlsl(std::string s);
+// a pixel shader that also writes what out names at SV_Target1
+std::string ScenePixelHlsl(std::string s, SceneOutput out);
+
+// last frame's scene draws that wrote motion, to match this frame's to: of the same signature, the nearest constants
+class MotionHistory {
+public:
+    void Begin();
+    // records a draw's vertex constants; last frame's of the draw it matched, null when none
+    const float* Match(uint64_t signature, const float* constants);
+
+private:
+    struct Frame {
+        std::vector<float> constants;  // kVsConstantFloats a draw
+        std::vector<bool> taken;
+        std::unordered_map<uint64_t, std::vector<uint32_t>> by_signature;
+    };
+    Frame frames_[2];
+    int now_ = 0;
+};
+
+// The frame's scene: the views SceneView named, from the first of a present until SceneEnd. Its draws to the back
+// buffer sized single sample targets are offset by Jitter host pixels and write what Output gives beside their colour.
+class TaaFrame {
+public:
+    void View(const SceneView& v, const Viewport& viewport, uint64_t present);
+    bool Close();  // false when no scene was open
+    // after the resolve: its views are what the next scene reprojects to, or the history starts over
+    void Resolved(bool ok);
+    bool Open() const { return open_; }
+    const float* Jitter() const { return jitter_; }
+    // the history shows another view: no scene last present, or a view new to this one
+    bool Reset() const;
+    size_t Views() const { return views_.size(); }
+    // what a draw to the scene writes beside its colour
+    SceneOutput Output(const State& s, const DrawShaders& sh, const Assembled& a, const DrawRange& r);
+    // last frame's vertex constants of the motion draw this one matched, null when none
+    const float* Match(const State& s, const DrawRange& r);
+    // view i's kMotionHlsl constants over rt; false when it can't be reprojected
+    bool MotionConstants(size_t i, const TargetBase& rt, float out[kMotionConstants]) const;
+    uint32_t MotionDraws() const { return motion_draws_; }
+    uint32_t Matched() const { return matched_; }
+
+private:
+    struct ViewDraw {
+        SceneView view;
+        Viewport viewport;
+    };
+    void LatchDepth(const State& s, bool program);
+
+    bool open_ = false;
+    uint64_t scene_present_ = UINT64_MAX;  // the present the last scene opened in
+    uint64_t resolved_present_ = UINT64_MAX;
+    uint32_t phase_ = 0;
+    float jitter_[2] = {};
+    std::vector<ViewDraw> views_;
+    std::unordered_map<uint32_t, SceneView> last_;  // the last resolved scene's views by id
+    MotionHistory draws_;
+    std::unordered_set<uint64_t> surfaces_;  // GeometryKey of the draws that wrote depth
+    // the depth the motion pass reads, as the scene's last depth written draw stored it
+    bool w_buffer_ = false;
+    WRange w_range_{};
+    uint32_t motion_draws_ = 0;
+    uint32_t matched_ = 0;
+};
+
+// what the last scenes did, logged when it changes
+void LogTaa(const char* what);
 
 }  // namespace gpu

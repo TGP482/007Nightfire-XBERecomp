@@ -64,6 +64,7 @@ constexpr Entry kEntries[] = {
     {"COLOUR BLIND MODE", {u"Mode daltonien", u"Farbenblindmodus", u"Modalità daltonici", u"Modo daltónico", u"Kleurenblindmodus", u"Färgblindhetsläge"}},
     {"RENDERER", {u"Moteur de rendu", u"Renderer", u"Renderer", u"Renderizador", u"Renderer", u"Renderare"}},
     {"AMBIENT OCCLUSION", {u"Occlusion ambiante", u"Ambient Occlusion", u"Occlusione ambientale", u"Oclusión ambiental", u"Ambient occlusion", u"Ambient occlusion"}},
+    {"ANTI ALIASING", {u"Anticrénelage", u"Kantenglättung", u"Antialiasing", u"Antialiasing", u"Anti-aliasing", u"Kantutjämning"}},
     {"ANISOTROPIC FILTERING", {u"Filtrage anisotropique", u"Anisotropische Filterung", u"Filtro anisotropico", u"Filtro anisotrópico", u"Anisotrope filtering", u"Anisotropisk filtrering"}},
     {"SKIP INTROS", {u"Passer les intros", u"Intros überspringen", u"Salta introduzione", u"Saltar introducción", u"Intro's overslaan", u"Hoppa över intron"}},
     {"PAUSE ON FOCUS LOSS", {u"Pause en arrière-plan", u"Pause im Hintergrund", u"Pausa in background", u"Pausa en segundo plano", u"Pauzeren op achtergrond", u"Pausa i bakgrunden"}},

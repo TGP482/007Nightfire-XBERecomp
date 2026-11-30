@@ -402,6 +402,7 @@ X86_FUNC(sub_000CEC90) {
 
 X86_EXTERN_FUNC(__imp__sub_000D9410);
 X86_FUNC(sub_000D9410) {
+    game::EndScene();  // TAA resolves the scene before a 2D layer goes over it
     uint32_t args[kLayerArgs];
     for (uint32_t i = 0; i < kLayerArgs; i++) args[i] = kernel::R32(ctx.esp + 4 + i * 4);
     uint32_t index = 0;

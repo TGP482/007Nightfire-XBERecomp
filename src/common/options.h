@@ -24,6 +24,7 @@ inline constexpr uint32_t kGameFov = 75;  // the game's 60 degrees vertical as h
 // the F10 DEBUG page and its cheats, in every build for now
 inline constexpr bool kDebug = true;
 bool HasNoclip();  // each image's debug.cpp
+void EndScene();  // motion_vectors.cpp: the scene is drawn, TAA resolves it
 // the game's language ids (0xDBE10)
 enum Language : uint32_t {
     kEnglish = 0,
@@ -42,6 +43,7 @@ struct Options {
     uint32_t viewmodel_fov = kGameFov;  // the gun and arms
     bool fps_counter = false;
     uint32_t msaa = 0;  // samples a pixel of the screen, 0 off
+    bool taa = false;  // temporal anti aliasing in place of MSAA, over the scene before the HUD
     bool smaa = false;  // over the finished frame, HUD included; combines with msaa
     uint32_t ambient_occlusion = 0;  // from the scene's depth: 0 off, 1 SSAO, 2 GTAO
     bool hdr_output = true;  // HDR10 on a display with Windows HDR on

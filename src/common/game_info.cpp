@@ -337,6 +337,7 @@ const app::GameInfo app::kGame = {
                 {"gyro_button_mode", nullptr, &game::Opt().gyro.button_mode},
                 {"gyro_recenter_button", nullptr, &game::Opt().gyro.recenter_button},
                 {"msaa", nullptr, &game::Opt().msaa},
+                {"taa", &game::Opt().taa, nullptr},
                 {"smaa", &game::Opt().smaa, nullptr},
                 {"ambient_occlusion", nullptr, &game::Opt().ambient_occlusion},
                 {"invincibility", &game::Opt().invincibility, nullptr},
