@@ -440,6 +440,19 @@ at = 0xCD68A
 call = "ParticleWithoutRoom"
 on_true = 0xCD6A3
 
+# a hit's smoke emitters puff on 60 fps frames (src/game/particles.cpp)
+[[hook]]
+at = 0xCD7AC
+call = "PuffEmitterWaits"
+on_true = 0xCDA05
+on_false = 0xCD8BB
+
+[[hook]]
+at = 0xCD83A
+call = "SmokeEmitterDue"
+on_true = 0xCD85C
+on_false = 0xCD8BB
+
 # a window's glass shards wait, fall and fade at their 60 fps speed (src/game/glass_shards.cpp)
 [[hook]]
 at = 0x1FC70
