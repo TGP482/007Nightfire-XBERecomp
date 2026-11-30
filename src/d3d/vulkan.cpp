@@ -29,6 +29,7 @@
 #include "common/options.h"
 #include "core/diag.h"
 #include "core/log.h"
+#include "gpu/fsr.h"
 #include "gpu/spirv.h"
 #include "gpu/texturedumper.h"
 #include "d3d/backend_common.h"
@@ -967,6 +968,7 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     guest_w_ = width;
     guest_h_ = height;
     HWND hwnd = static_cast<HWND>(app::Window());
+    fsr::Load();
     if (!LoadVulkan()) {
         LOGE("vulkan: vulkan-1.dll not found");
         return false;

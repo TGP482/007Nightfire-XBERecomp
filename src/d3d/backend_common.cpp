@@ -1214,13 +1214,15 @@ const float* MotionHistory::Match(uint64_t signature, const float* constants) {
     return &last.constants[size_t(best) * kVsConstantFloats];
 }
 
-void TaaFrame::View(const SceneView& v, const Viewport& viewport, uint64_t present) {
+void TaaFrame::View(const SceneView& v, const Viewport& viewport, uint64_t present, float upscale) {
     if (!open_) {
         // one scene a present: a view drawn after the resolve stays unjittered
         if (present == scene_present_) return;
         open_ = true;
         scene_present_ = present;
-        uint32_t n = phase_++ % kTaaPhases + 1;
+        // the phases for each output pixel a scene pixel covers
+        uint32_t phases = uint32_t(std::ceil(float(kTaaPhases) * upscale * upscale));
+        uint32_t n = phase_++ % phases + 1;
         jitter_[0] = Halton(n, 2) - 0.5f;
         jitter_[1] = Halton(n, 3) - 0.5f;
         views_.clear();
@@ -1238,6 +1240,18 @@ void TaaFrame::View(const SceneView& v, const Viewport& viewport, uint64_t prese
 }
 
 bool TaaFrame::Close() { return std::exchange(open_, false); }
+
+// the first view's planes and vertical field of view from its projection, where depth = m10 + m11 / z
+void TaaFrame::Camera(float& near_plane, float& far_plane, float& fov_y) const {
+    near_plane = far_plane = fov_y = 0;
+    if (views_.empty()) return;
+    const float* p = views_[0].view.projection;
+    // m10 = 1 is a far plane at infinity
+    constexpr float kFarthest = 1e7f;
+    near_plane = p[10] != 0 ? -p[11] / p[10] : 0;
+    far_plane = p[10] < 1 ? p[11] / (1 - p[10]) : kFarthest;
+    fov_y = 2 * std::atan(1 / p[5]);
+}
 
 void TaaFrame::Resolved(bool ok) {
     resolved_present_ = ok ? scene_present_ : UINT64_MAX;

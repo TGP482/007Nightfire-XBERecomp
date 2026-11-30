@@ -38,6 +38,7 @@
 #include "core/log.h"
 #include "gpu/backend.h"
 #include "gpu/ext.h"
+#include "gpu/fsr.h"
 #include "gpu/shaders.h"
 #include "gpu/texture.h"
 #include "gpu/texturedumper.h"
@@ -71,6 +72,10 @@ constexpr int kTaaMotion = 0;
 constexpr int kTaaDrawn = 1;
 constexpr int kTaaHistory = 2;
 constexpr int kTaaTargets = 4;
+// FSR: a back buffer sized surface's own target while the scene draws at the render resolution, a key bit between the
+// address and kKeyWidthShift
+constexpr uint64_t kSceneKey = 1ull << 33;
+constexpr DXGI_FORMAT kUpscaledFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 
 // D3DBLEND, the console uses GL values
 D3D12_BLEND Blend(uint32_t v, bool alpha) {
@@ -369,6 +374,18 @@ private:
         uint32_t floats;
     };
     bool DrawTaaPass(const TaaPass& pass);
+    // FSR: a scene opened by OpenScene draws into back buffer sized targets of its own at scene_scale_, which
+    // SceneEnd upscales into the output's
+    bool Fsr() const { return game::Opt().fsr && fsr::Upscaling(); }
+    float BaseScale() const;
+    float SceneScale() const;
+    bool UpscaledScene(const Target& t) const { return upscaling_ && t.gw == guest_w_ && t.gh == guest_h_; }
+    Target* SceneCleared(Target* t);
+    void OpenScene(const State& s, const SceneView& v);
+    bool EnsureUpscaled(uint32_t w, uint32_t h);
+    bool UpscaleScene(const State& s, Target& rt, Target& ds, bool reset);
+    bool DrawUpscaled(Target& rt, Target& out, const char* entry);
+    void UpscaleDepth(Target& ds, Target& out);
     void Resolve(Target& t) {
         if (t.range != 1 && ext_) ext_->Resolve(*this, t);
     }
@@ -631,6 +648,13 @@ private:
         bool fresh = true;     // the history holds nothing yet
         bool cleared = false;  // the drawn motion, this scene
     } taa_;
+    float scene_scale_ = 1.0f;  // with FSR the scene's, scale_ the output's
+    bool upscaling_ = false;    // FSR draws the open scene
+    std::unordered_map<uint64_t, uint64_t> scene_cleared_;  // a scene target's map key, the present it was cleared in
+    ComPtr<ID3D12Resource> upscaled_;                        // FSR's output
+    D3D12_RESOURCE_STATES upscaled_state_ = {};
+    uint32_t upscaled_w_ = 0;
+    uint32_t upscaled_h_ = 0;
     SceneOutput draw_output_ = SceneOutput::None;  // what the draw being bound writes beside its colour
     bool bound_output_ = false;                    // the drawn motion is bound beside bound_rt_
     // HDR10 output: the window's display, the output asked and in use, the frame and panel targets it draws first
@@ -691,7 +715,9 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
     guest_w_ = width;
     guest_h_ = height;
     HWND hwnd = static_cast<HWND>(app::Window());
+    fsr::Load();
     if (!CreateDevice()) return false;
+    fsr::SetDevice(dev_.Get());
     if (!CreateSwapChain(hwnd)) return false;
     CreateHeaps();
     CreateBackBufferViews();
@@ -714,6 +740,7 @@ D3D12Backend::~D3D12Backend() {
         std::lock_guard lock(app::UiLock());
         ImGui_ImplDX12_Shutdown();
     }
+    fsr::Shutdown();
     if (event_) CloseHandle(event_);
 }
 
@@ -849,7 +876,8 @@ void D3D12Backend::CreateGammaLut() {
 }
 
 void D3D12Backend::LoadSettings() {
-    scale_ = app::RenderScale(guest_h_);
+    scale_ = BaseScale();
+    scene_scale_ = SceneScale();
     texturedumper::Update();
     msaa_set_ = game::Opt().msaa;
     msaa_ = Samples(msaa_set_);
@@ -972,7 +1000,7 @@ void D3D12Backend::ReleaseTarget(std::unordered_map<uint64_t, Target>::iterator 
 
 // the host texture of a new target, at render scale or the extension's
 bool D3D12Backend::CreateTargetResource(Target& t, const Surface& s) {
-    float sc = scale_;
+    float sc = UpscaledScene(t) ? scene_scale_ : scale_;
     if (ext_) ext_->MakeTarget(s, t.depth, t.gw, t.gh, sc, t.fmt);
     t.w = std::max(1u, uint32_t(std::lround(t.gw * sc)));
     t.h = std::max(1u, uint32_t(std::lround(t.gh * sc)));
@@ -1019,11 +1047,13 @@ bool D3D12Backend::CreateTargetView(Target& t) {
     return true;
 }
 
-// a smaller depth surface laid on the depth buffer's memory is a target of its own
+// a smaller depth surface laid on the depth buffer's memory is a target of its own, and so is a back buffer sized
+// surface while FSR draws the scene
 uint64_t D3D12Backend::SizedTargetKey(uint32_t data, bool depth, uint32_t gw, uint32_t gh) const {
     uint64_t key = TargetMapKey(data, depth);
-    bool small_depth = depth && (gw != guest_w_ || gh != guest_h_);
-    if (!small_depth) return key;
+    bool screen = gw == guest_w_ && gh == guest_h_;
+    if (screen) return upscaling_ ? key | kSceneKey : key;
+    if (!depth) return key;
     return key | uint64_t(gw) << kKeyWidthShift | uint64_t(gh) << kKeyHeightShift;
 }
 
@@ -1056,7 +1086,7 @@ Target* D3D12Backend::EnsureTarget(const Surface& s, bool depth) {
     if (ext_ && !ext_->TargetKey(s, depth, alt)) return nullptr;
     TargetSlot slot = FindTargetSlot(s, depth, alt);
     UpdateTargetUsed(slot.data);
-    if (slot.sized) return &slot.it->second;
+    if (slot.sized) return SceneCleared(&slot.it->second);
     if (slot.it != targets_.end()) ReleaseTarget(slot.it);
     Target t;
     t.depth = depth;
@@ -1072,7 +1102,7 @@ Target* D3D12Backend::EnsureTarget(const Surface& s, bool depth) {
     t.epoch = DirtyEpoch(slot.data);
     t.sig = MemSig(slot.data, t.bytes);
     auto& ref = targets_[slot.key] = std::move(t);
-    return &ref;
+    return SceneCleared(&ref);
 }
 
 void D3D12Backend::UpdateTargetUsed(uint32_t data) {
@@ -2351,12 +2381,9 @@ void D3D12Backend::Clear(const State& s, uint32_t count, const uint8_t* rects, u
         return;
     }
     if (flags == kClearSceneView && count == kSceneViewRects && rects) {
-        // a view drawn into a texture is no part of the scene
-        const Target* rt = FindTarget(s.rt, false);
         SceneView v;
         std::memcpy(&v, rects, sizeof(v));
-        if (rt && SceneTarget(*rt)) taa_frame_.View(v, s.viewport, presents_);
-        return;
+        return OpenScene(s, v);
     }
     if (flags == kClearSceneEnd) return SceneEnd(s);
     PerfScope perf_clear{g_perf.clear};
@@ -2855,11 +2882,14 @@ SceneOutput D3D12Backend::SceneDrawOutput(const State& s, const DrawShaders& sh,
     return rt && SceneTarget(*rt) ? taa_frame_.Output(s, sh, a, r) : SceneOutput::None;
 }
 
-// the scene's motion from its draws and depth, its colour resolved over the history, then sharpened back into it
+// the scene's motion from its draws and depth, its colour resolved over the history, then sharpened back into it, or
+// with FSR upscaled into the output
 void D3D12Backend::SceneEnd(const State& s) {
     if (!taa_frame_.Close()) return;
     Target* rt = FindTarget(s.rt, false);
     Target* ds = FindTarget(s.zs, true);
+    // the output's targets from here
+    bool upscale = std::exchange(upscaling_, false);
     bool scene = rt && ds && SceneTarget(*rt) && ds->w == rt->w && ds->h == rt->h && SampleCount(*ds) == 1;
     if (!scene || !EnsureTaaTargets(*rt)) {
         LogTaa("the scene drew no single sample back buffer sized target");
@@ -2873,7 +2903,8 @@ void D3D12Backend::SceneEnd(const State& s) {
                 s.rt.data, s.zs.data, j[0], j[1], taa_frame_.Matched(), taa_frame_.MotionDraws());
     }
     bool reset = taa_.fresh || taa_frame_.Reset();
-    bool ok = DrawMotion(*rt, *ds) && ResolveTaa(*rt, reset);
+    bool motion = DrawMotion(*rt, *ds);
+    bool ok = upscale ? UpscaleScene(s, *rt, *ds, reset || !motion) : motion && ResolveTaa(*rt, reset);
     taa_frame_.Resolved(ok);
     taa_.fresh = !ok;
     taa_.cleared = false;
@@ -2881,9 +2912,9 @@ void D3D12Backend::SceneEnd(const State& s) {
         LogTaa("not resolved, a view can't be reprojected or a pass failed");
         return;
     }
-    Sharpen(*rt);
+    if (!upscale) Sharpen(*rt);
     char what[64];
-    std::snprintf(what, sizeof(what), "resolving %ux%u", rt->w, rt->h);
+    std::snprintf(what, sizeof(what), "%s %ux%u", upscale ? "FSR upscaling" : "resolving", rt->w, rt->h);
     LogTaa(what);
 }
 
@@ -3034,6 +3065,133 @@ void D3D12Backend::Sharpen(Target& rt) {
         cl_->CopyResource(rt.res.Get(), history);
     }
     rt.drawn = true;
+}
+
+// FSR
+
+// the render scale without FSR; with it the output's, as the scene alone draws at the render resolution
+float D3D12Backend::BaseScale() const {
+    float scale = app::RenderScale(guest_h_);
+    if (!Fsr()) return scale;
+    // the output's height in whole pixels, so the upscaled scene matches the targets the HUD draws on
+    float out_h = std::round(scale * float(guest_h_) * 100.0f / float(app::Get().render_percent));
+    return out_h / float(guest_h_);
+}
+
+float D3D12Backend::SceneScale() const {
+    if (!Fsr()) return BaseScale();
+    uint32_t percent = std::clamp(app::Get().render_percent, fsr::kMinPercent, fsr::kMaxPercent);
+    // whole scene pixels in height, so a mode's own size lands exactly (a third of 2160 is 720)
+    float out_h = BaseScale() * float(guest_h_);
+    return std::round(out_h * fsr::SceneFraction(percent)) / float(guest_h_);
+}
+
+// a scene target cleared at its first use each present, as the game cleared its output before the scene
+Target* D3D12Backend::SceneCleared(Target* t) {
+    if (!UpscaledScene(*t)) return t;
+    if (std::exchange(scene_cleared_[TargetMapKey(t->data, t->depth)], presents_) == presents_) return t;
+    if (t->depth) {
+        Transition(t->res.Get(), t->state, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        cl_->ClearDepthStencilView(Cpu(dsv_heap_.Get(), t->view, dsv_inc_),
+                                   D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, kDepthFar, 0, 0, nullptr);
+        return t;
+    }
+    Transition(t->res.Get(), t->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const float black[4] = {};
+    cl_->ClearRenderTargetView(Cpu(rtv_heap_.Get(), t->view, rtv_inc_), black, 0, nullptr);
+    return t;
+}
+
+// a view of the scene; the first opens it, with FSR drawn at the render resolution up to SceneEnd
+void D3D12Backend::OpenScene(const State& s, const SceneView& v) {
+    // a view drawn into a texture is no part of the scene
+    const Target* rt = EnsureTarget(s.rt, false);
+    if (!rt || !SceneTarget(*rt)) return;
+    bool open = taa_frame_.Open();
+    bool fsr = Fsr();
+    taa_frame_.View(v, s.viewport, presents_, fsr ? scale_ / scene_scale_ : 1.0f);
+    if (!open && taa_frame_.Open()) upscaling_ = fsr;
+}
+
+bool D3D12Backend::EnsureUpscaled(uint32_t w, uint32_t h) {
+    if (upscaled_ && upscaled_w_ == w && upscaled_h_ == h) return true;
+    if (upscaled_) CurrentFrame().garbage.push_back(upscaled_);
+    upscaled_.Reset();
+    upscaled_w_ = 0;
+    D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_RESOURCE_DESC td = Texture2DDesc(kUpscaledFormat, w, h);
+    td.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    upscaled_state_ = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, upscaled_state_, nullptr,
+                                             IID_PPV_ARGS(&upscaled_)))) {
+        LOGE("d3d12: no %ux%u FSR output", w, h);
+        return false;
+    }
+    upscaled_w_ = w;
+    upscaled_h_ = h;
+    return true;
+}
+
+// the scene's colour upscaled into the output surface's own target and sharpened, its depth beside it; the HUD draws
+// over that at the output's scale
+bool D3D12Backend::UpscaleScene(const State& s, Target& rt, Target& ds, bool reset) {
+    Target* out = EnsureTarget(s.rt, false);
+    Target* out_ds = EnsureTarget(s.zs, true);
+    if (!out || !out_ds || !EnsureUpscaled(out->w, out->h)) return false;
+    fsr::Frame f;
+    f.color = {rt.res.Get(), 0, rt.w, rt.h};
+    f.depth = {ds.res.Get(), 0, ds.w, ds.h};
+    f.motion = {taa_.res[kTaaMotion].Get(), 0, rt.w, rt.h};
+    f.output = {upscaled_.Get(), 0, out->w, out->h};
+    taa_frame_.Camera(f.near_plane, f.far_plane, f.fov_y);
+    f.jitter[0] = taa_frame_.Jitter()[0];
+    f.jitter[1] = taa_frame_.Jitter()[1];
+    f.reset = reset;
+    f.index = presents_;
+    Transition(rt.res.Get(), rt.state, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+    Transition(ds.res.Get(), ds.state, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+    Transition(taa_.res[kTaaMotion].Get(), taa_.state[kTaaMotion], D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+    Transition(upscaled_.Get(), upscaled_state_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    bool ok = fsr::Upscale(cl_.Get(), f);
+    Begin();  // FSR's passes left their heaps and root signature bound
+    ok = ok && DrawUpscaled(rt, *out, "sharpen_view");
+    // the scene stretched over the output unsharpened, so the frame still shows
+    if (!ok) DrawUpscaled(rt, *out, "stretch");
+    UpscaleDepth(ds, *out_ds);
+    return ok;
+}
+
+// kSharpenHlsl's entry into out from FSR's output and the scene
+bool D3D12Backend::DrawUpscaled(Target& rt, Target& out, const char* entry) {
+    Transition(upscaled_.Get(), upscaled_state_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Transition(rt.res.Get(), rt.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Transition(out.res.Get(), out.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const float* j = taa_frame_.Jitter();
+    const float p[8] = {kSharpness, 0, 0, 0, j[0] / float(rt.w), j[1] / float(rt.h), 1.0f / float(out.w),
+                        1.0f / float(out.h)};
+    TaaPass pass{.hlsl = kSharpenHlsl,
+                 .entry = entry,
+                 .out_fmt = out.fmt,
+                 .out = Cpu(rtv_heap_.Get(), out.view, rtv_inc_),
+                 .w = out.w,
+                 .h = out.h,
+                 .rect = {0, 0, LONG(out.w), LONG(out.h)},
+                 .src = {upscaled_.Get(), rt.res.Get()},
+                 .fmt = {kUpscaledFormat, rt.fmt},
+                 .p = p,
+                 .floats = 8};
+    if (!DrawTaaPass(pass)) return false;
+    out.drawn = true;
+    return true;
+}
+
+// the scene's depth stretched over the output's, for what draws over the upscaled scene
+void D3D12Backend::UpscaleDepth(Target& ds, Target& out) {
+    ID3D12PipelineState* pso = EnsureDepthCopyPipeline(SampleCount(out));
+    if (!pso) return;
+    Transition(out.res.Get(), out.state, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    cl_->ClearDepthStencilView(Cpu(dsv_heap_.Get(), out.view, dsv_inc_), D3D12_CLEAR_FLAG_STENCIL, 0, 0, 0, nullptr);
+    DrawDepthCopy(ds, out, pso);
 }
 
 // what the frame shows, readable: the target, resolved when multisampled, SMAA's blend of it when that is on
@@ -3203,6 +3361,7 @@ void D3D12Backend::Present(const Surface& front) {
     }
     // a scene still open when the frame is shown was never resolved
     if (taa_frame_.Close()) taa_frame_.Resolved(false);
+    upscaling_ = false;
     DetectHdr();
     ResizeSwap();
     Target* t = EnsureTarget(front, false);
@@ -3234,18 +3393,21 @@ void D3D12Backend::Present(const Surface& front) {
 
 void D3D12Backend::ApplySettings() {
     if (texturedumper::Update()) ReleasePackTextures();
-    float want = app::RenderScale(guest_h_);
+    float want = BaseScale();
+    float scene = SceneScale();
     bool remake = ext_ && ext_->Settings();
     uint32_t msaa = msaa_;
     if (game::Opt().msaa != msaa_set_) {
         msaa_set_ = game::Opt().msaa;
         msaa = Samples(msaa_set_);
     }
-    if (std::fabs(want - scale_) > 1e-4f || remake || msaa != msaa_) {
+    bool scaled = std::fabs(want - scale_) > 1e-4f || std::fabs(scene - scene_scale_) > 1e-4f;
+    if (scaled || remake || msaa != msaa_) {
         Flush();
         for (auto& [key, tg] : targets_) (tg.depth ? free_dsv_ : free_rtv_).push_back(tg.view);
         targets_.clear();
         scale_ = want;
+        scene_scale_ = scene;
         msaa_ = msaa;
         if (ext_) ext_->Reset(*this);
         bound_rt_ = bound_ds_ = nullptr;

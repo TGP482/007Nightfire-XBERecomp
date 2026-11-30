@@ -36,6 +36,7 @@
 #include "common/options.h"
 #include "core/diag.h"
 #include "core/log.h"
+#include "gpu/fsr.h"
 #include "gpu/texturedumper.h"
 #include "d3d/backend_common.h"
 #include "d3d/occlusion.h"
@@ -657,6 +658,8 @@ bool D3D11Backend::Init(uint32_t width, uint32_t height) {
     guest_w_ = width;
     guest_h_ = height;
     HWND hwnd = static_cast<HWND>(app::Window());
+    // FSR runs on Direct3D 12 and Vulkan alone; its files decide the menu's note
+    fsr::Load();
     if (!CreateDevice()) return false;
     if (!CreateSwapChain(hwnd)) return false;
     CreateBackBufferView();

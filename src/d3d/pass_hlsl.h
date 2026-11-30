@@ -373,11 +373,16 @@ float4 taa(float4 pos : SV_Position) : SV_Target {
 }
 )";
 
-// TAA's frame sharpened back into the scene: each pixel pushed away from the mean of its four neighbours by p0.x,
-// held inside their range so edges don't ring
+// TAA's frame sharpened back into the scene, or FSR's into the output: each pixel pushed away from the mean of its
+// four neighbours by p0.x, held inside their range so edges don't ring
 inline constexpr const char* kSharpenHlsl = R"(
-cbuffer P : register(b1) { float4 p0; };
+cbuffer P : register(b1) {
+    float4 p0;  // the sharpness
+    float4 p1;  // with FSR: the scene's jitter in uv, then 1 / the output's size
+};
 Texture2D img : register(t0);
+Texture2D scene : register(t1);
+SamplerState ls : register(s0);
 float4 vs(uint id : SV_VertexID) : SV_Position {
     float2 t = float2((id << 1) & 2, id & 2);
     return float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
@@ -398,6 +403,11 @@ float4 sharpen(float4 pos : SV_Position) : SV_Target {
     float3 mean = (l + r + u + d) * 0.25;
     return float4(clamp(c.rgb + (c.rgb - mean) * p0.x, lo, most), c.a);
 }
+float4 unjittered(float4 pos) { return scene.SampleLevel(ls, pos.xy * p1.zw + p1.xy, 0); }
+// FSR's output sharpened, its alpha from the scene
+float4 sharpen_view(float4 pos : SV_Position) : SV_Target { return float4(sharpen(pos).rgb, unjittered(pos).a); }
+// the scene stretched over the output when FSR fails
+float4 stretch(float4 pos : SV_Position) : SV_Target { return unjittered(pos); }
 )";
 
 }  // namespace gpu

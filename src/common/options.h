@@ -44,6 +44,7 @@ struct Options {
     bool fps_counter = false;
     uint32_t msaa = 0;  // samples a pixel of the screen, 0 off
     bool taa = false;  // temporal anti aliasing in place of MSAA, over the scene before the HUD
+    bool fsr = false;  // AMD FSR 3 in place of TAA: the scene drawn at the render resolution and upscaled
     bool smaa = false;  // over the finished frame, HUD included; combines with msaa
     uint32_t ambient_occlusion = 0;  // from the scene's depth: 0 off, 1 SSAO, 2 GTAO
     bool hdr_output = true;  // HDR10 on a display with Windows HDR on

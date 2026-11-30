@@ -422,8 +422,10 @@ private:
 // buffer sized single sample targets are offset by Jitter host pixels and write what Output gives beside their colour.
 class TaaFrame {
 public:
-    void View(const SceneView& v, const Viewport& viewport, uint64_t present);
+    // upscale: output pixels per scene pixel across, FSR's
+    void View(const SceneView& v, const Viewport& viewport, uint64_t present, float upscale = 1);
     bool Close();  // false when no scene was open
+    void Camera(float& near_plane, float& far_plane, float& fov_y) const;
     // after the resolve: its views are what the next scene reprojects to, or the history starts over
     void Resolved(bool ok);
     bool Open() const { return open_; }

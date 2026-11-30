@@ -32,6 +32,7 @@
 #include "common/pad_binds.h"
 #include "common/translations.h"
 #include "gpu/backend.h"
+#include "gpu/fsr.h"
 #include "kernel/kernel.h"
 
 namespace app {
@@ -282,16 +283,33 @@ std::string StepResolution(Settings& s, int step) {
     return std::to_string(mode.width) + "x" + std::to_string(mode.height);
 }
 
+// a render resolution as a percentage of the output and its size
+std::string RenderSize(uint32_t percent) {
+    Mode out = Output();
+    std::string size = std::to_string(out.width * percent / 100) + "x";
+    size += std::to_string(out.height * percent / 100);
+    return std::to_string(percent) + "% (" + size + ")";
+}
+
+// with FSR3, its range in fives and its modes' percentages, named
+constexpr uint32_t kFsrPercents[] = {33, 35, 40, 45, 50, 55, 59, 60, 65, 67, 70, 75, 80, 85, 90, 95, 100};
+
+std::string StepFsrResolution(Settings& s, int step) {
+    uint32_t percent = kFsrPercents[StepTable(kFsrPercents, s.render_percent, step)];
+    for (const fsr::ModePoint& m : fsr::kModes) {
+        if (m.percent == percent) return std::to_string(percent) + "% " + m.name;
+    }
+    return RenderSize(percent);
+}
+
 std::string StepRenderResolution(Settings& s, int step) {
+    if (game::Opt().fsr) return StepFsrResolution(s, step);
     if (step) {
         int percent = std::clamp(int(s.render_percent), kRenderMin, kRenderMax);
         int slot = StepIndex((percent - kRenderMin) / kRenderStep, step, kRenderSlots);
         s.render_percent = uint32_t(kRenderMin + kRenderStep * slot);
     }
-    Mode out = Output();
-    std::string size = std::to_string(out.width * s.render_percent / 100) + "x";
-    size += std::to_string(out.height * s.render_percent / 100);
-    return std::to_string(s.render_percent) + "% (" + size + ")";
+    return RenderSize(s.render_percent);
 }
 
 std::string StepVsync(Settings& s, int step) {
@@ -363,17 +381,23 @@ std::string StepFpsCounter(Settings&, int step) {
     return OnOff(on);
 }
 
-// MSAA's sample counts, then TAA
+// MSAA's sample counts, then TAA and FSR3
 std::string StepAntiAliasing(Settings&, int step) {
     game::Options& o = game::Opt();
     constexpr int kTaa = int(std::size(kMsaaValues));
-    int i = o.taa ? kTaa : NearestIndex(kMsaaValues, o.msaa);
+    constexpr int kFsr = kTaa + 1;
+    int i = NearestIndex(kMsaaValues, o.msaa);
+    if (o.taa) i = kTaa;
+    if (o.fsr) i = kFsr;
     if (step) {
-        i = StepIndex(i, step, kTaa + 1);
+        i = StepIndex(i, step, kFsr + 1);
         o.taa = i == kTaa;
-        o.msaa = o.taa ? 0 : kMsaaValues[i];
+        o.fsr = i == kFsr;
+        o.msaa = i < kTaa ? kMsaaValues[i] : 0;
     }
-    return o.taa ? "TAA" : kMsaaNames[i];
+    if (i < kTaa) return kMsaaNames[i];
+    if (i == kTaa) return "TAA";
+    return std::string("FSR3") + fsr::StatusNote(fsr::UpscalingStatus());
 }
 
 std::string StepAo(Settings&, int step) {
@@ -1051,6 +1075,7 @@ void RestoreDefaults(int page) {
     game::Opt().colour_blind = game::Options{}.colour_blind;
     game::Opt().msaa = game::Options{}.msaa;
     game::Opt().taa = game::Options{}.taa;
+    game::Opt().fsr = game::Options{}.fsr;
     game::Opt().smaa = game::Options{}.smaa;
     game::Opt().ambient_occlusion = game::Options{}.ambient_occlusion;
     game::Opt().pause_on_focus_loss = game::Options{}.pause_on_focus_loss;

@@ -60,7 +60,7 @@ X86_EXTERN_FUNC(__imp__sub_000DD950);
 X86_FUNC(sub_000DD950) {
     uint32_t view = R32(ctx.esp + 4);
     __imp__sub_000DD950(ctx, base);
-    if (!game::Opt().taa) return;
+    if (!game::Opt().taa && !game::Opt().fsr) return;
     uint32_t id = WorldView(view);
     if (id < kWorldViews) SendView(id);
 }

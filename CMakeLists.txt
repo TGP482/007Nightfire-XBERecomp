@@ -32,6 +32,58 @@ set_source_files_properties(src/common/gyro.cpp src/app/game_code.cpp
 # output; src/app and src/kernel its code builder, game check and relaunch, which go through nightfire.exe
 list(FILTER XBE_RUNTIME_SOURCES EXCLUDE REGEX "/(xdk/dsound|xdk/d3d8|gpu/d3d12|gpu/d3d11|gpu/vulkan|gpu/backend_common|gpu/render_thread|audio/xaudio2|app/game_code|app/game_files|kernel/boot)\\.cpp$")
 
+# AMD FSR 3, built from the open source AMD FSR SDK in third_party/fidelityfx with the glue in src/gpu/fsr; its
+# shaders go to the FSR folder beside the exe, compiled when first used
+set(FFX_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fidelityfx)
+set(FFX_DEFINES FFX_BACKEND_DX12 FFX_UPSCALER FFX_FRAMEGENERATION NOMINMAX)
+file(GLOB_RECURSE FFX_SOURCES CONFIGURE_DEPENDS ${FFX_DIR}/*.cpp)
+add_library(fidelityfx STATIC ${FFX_SOURCES})
+target_include_directories(fidelityfx PRIVATE ${FFX_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/fsr
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(fidelityfx PRIVATE FFX_UPSCALER FFX_FRAMEGENERATION NOMINMAX UNICODE _UNICODE
+    _CRT_SECURE_NO_WARNINGS)
+# ffx_message.cpp uses FFX_UNUSED without including the header that defines it
+target_compile_options(fidelityfx PRIVATE -w -include ${FFX_DIR}/api/internal/ffx_util.h)
+target_link_libraries(fidelityfx PRIVATE Vulkan::Headers)
+# Direct3D 12's and Vulkan's backends in one build: the Vulkan sources call Vulkan by name through vulkan_api, and
+# each backend's API entry points carry its name, src/gpu/fsr/backends.cpp picking between them
+set(FFX_VK_SOURCES ${FFX_SOURCES})
+list(FILTER FFX_VK_SOURCES INCLUDE REGEX "/vk/")
+set(FFX_DX12_SOURCES ${FFX_SOURCES})
+list(FILTER FFX_DX12_SOURCES EXCLUDE REGEX "/vk/")
+set_property(SOURCE ${FFX_DX12_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS FFX_BACKEND_DX12)
+set_property(SOURCE ${FFX_VK_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS FFX_BACKEND_VK)
+set_property(SOURCE ${FFX_VK_SOURCES} APPEND PROPERTY COMPILE_OPTIONS
+    -include ${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/fsr/ffx_vulkan.h)
+foreach(backend dx12 vk)
+    string(TOUPPER ${backend} suffix)
+    foreach(entry CreateBackend GetDevice GetResourceSizeFromDescription GetBackendContextGpuMemoryUsage)
+        set_property(SOURCE ${FFX_DIR}/backend/${backend}/ffx_backends_${backend}.cpp APPEND PROPERTY
+            COMPILE_DEFINITIONS ${entry}=${entry}${suffix})
+    endforeach()
+endforeach()
+# the Vulkan frame generation swap chain's names its Direct3D 12 one has too
+set(FFX_VK_SWAPCHAIN_SOURCES ${FFX_VK_SOURCES})
+list(FILTER FFX_VK_SWAPCHAIN_SOURCES INCLUDE REGEX "/framegeneration/")
+foreach(name ffxProvider_Fsr3FrameGenerationSwapChain ffxWaitForPresents ffxFrameInterpolationUiComposition
+        s_uiCompositionPipeline s_uiCompositionPremulPipeline s_debugPacingPipeline s_debugPacingFrameIndex)
+    set_property(SOURCE ${FFX_VK_SWAPCHAIN_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS ${name}=${name}VK)
+endforeach()
+file(GLOB FSR_GLUE_SOURCES CONFIGURE_DEPENDS src/gpu/fsr/*.cpp)
+list(APPEND XBE_HOST_SOURCES ${FSR_GLUE_SOURCES})
+set_source_files_properties(src/gpu/fsr.cpp ${FSR_GLUE_SOURCES} PROPERTIES
+    COMPILE_OPTIONS "-isystem;${FFX_DIR};-I${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/fsr" COMPILE_DEFINITIONS "${FFX_DEFINES}")
+file(GLOB_RECURSE FSR_SHADERS RELATIVE ${FFX_DIR} CONFIGURE_DEPENDS
+    ${FFX_DIR}/api/internal/gpu/*
+    ${FFX_DIR}/upscalers/fsr3/include/gpu/*
+    ${FFX_DIR}/upscalers/fsr3/internal/shaders/*
+    ${FFX_DIR}/framegeneration/fsr3/include/gpu/*
+    ${FFX_DIR}/framegeneration/fsr3/internal/shaders/*)
+foreach(file ${FSR_SHADERS})
+    configure_file(${FFX_DIR}/${file} ${CMAKE_BINARY_DIR}/FSR/shaders/${file} COPYONLY)
+endforeach()
+configure_file(${FFX_DIR}/license.txt ${CMAKE_BINARY_DIR}/FSR/license.txt COPYONLY)
+
 # partitions as xbe_symbols wrote them into config/game.toml
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS config/game.toml)
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/config/game.toml)
@@ -50,6 +102,8 @@ string(REGEX MATCH "[0-9]+" DRIVING_PARTITIONS "${DRIVING_PARTITIONS}")
 add_image_module(nightfire default.xbe game.toml ${GAME_PARTITIONS} game)
 # the driving missions, a second engine the game launches as its own image
 add_image_module(driving Driving.xbe driving.toml ${DRIVING_PARTITIONS} driving)
+target_link_libraries(nightfire PRIVATE fidelityfx)
+target_link_libraries(driving PRIVATE fidelityfx)
 
 # nightfire.exe starts either image's runtime
 add_executable(launcher WIN32 src/launcher/main.cpp)
