@@ -6,8 +6,9 @@
 // A mission's film plays in its own loop (0x1308A0): the player (edi) gets its place (vt +0x4) and scale (vt +0x8)
 // once, the frame's size over the film's, and on a widescreen output the console's own fill: 4/3 taller and lifted a
 // sixth of the frame. They are set again each frame by the FMV scale setting: FILL as the console, as much taller as
-// the output is wider than 4:3, 4:3 the film's width narrowed to a 4:3 share in the middle of the frame. The loop
-// reuses the x scale's slot, so the scale is kept beforehand.
+// the output is wider than 4:3 up to 16:9, past which it fills a 16:9 box in the middle, 4:3 the film's width
+// narrowed to a 4:3 share in the middle of the frame. The loop reuses the x scale's slot, so the scale is kept
+// beforehand.
 namespace {
 
 using game::Bits;
@@ -56,8 +57,10 @@ void DrivingFilmScale(X86Context& ctx, uint8_t*) {
         CallPlayer(ctx, player, kScale, {Bits(g_scale.x * share), Bits(g_scale.y)});
         return;
     }
-    float fill = 1 / share;
+    float box = game::WideBoxWidth();
+    float fill = box / share;
+    float x = G<float>(ctx.esp + kWidth) * (1 - box) / 2;
     float y = G<float>(ctx.esp + kHeight) * (1 - fill) / 2;
-    CallPlayer(ctx, player, kPlace, {0, Bits(y), 0});
-    CallPlayer(ctx, player, kScale, {Bits(g_scale.x), Bits(g_scale.y * fill)});
+    CallPlayer(ctx, player, kPlace, {Bits(x), Bits(y), 0});
+    CallPlayer(ctx, player, kScale, {Bits(g_scale.x * box), Bits(g_scale.y * fill)});
 }

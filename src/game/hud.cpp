@@ -201,16 +201,23 @@ void NarrowToMiddle(X86Context& ctx) {
 }
 
 // The film is one 640x480 sprite, which a wider frame would stretch: FILL widens its height with it, so the film
-// keeps its shape and fills the screen (the letterbox bars go past the edges); 4:3 narrows it into the middle.
+// keeps its shape and fills the screen (the letterbox bars go past the edges) up to 16:9, past which it fills a 16:9
+// box in the middle; 4:3 narrows it into the middle.
 void PlaceFilm(X86Context& ctx) {
     if (!game::Wide()) return;
     float& y = kernel::G<float>(ctx.esp + kSpriteY);
     float& h = kernel::G<float>(ctx.esp + kSpriteH);
     uint32_t scale = g_film_43 ? kFmv43 : game::Opt().fmv_scale;
     if (scale == kFmvFill) {
-        float share = game::NarrowShare();
-        y = kFrameMiddleY + (y - kFrameMiddleY) / share;
-        h /= share;
+        float& x = kernel::G<float>(ctx.esp + kSpriteX);
+        float& w = kernel::G<float>(ctx.esp + kSpriteW);
+        float box = game::WideBoxWidth();
+        float fill = box / game::NarrowShare();
+        x = kFrameMiddleX + (x - kFrameMiddleX) * box;
+        w *= box;
+        y = kFrameMiddleY + (y - kFrameMiddleY) * fill;
+        h *= fill;
+        if (box < 1) DrawSideBars(ctx, (kFrameWidth - w) / 2);
         return;
     }
     NarrowToMiddle(ctx);
