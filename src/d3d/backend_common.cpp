@@ -261,8 +261,7 @@ double PerfMs(PerfClock::time_point t) {
     return std::chrono::duration<double, std::milli>(PerfClock::now() - t).count();
 }
 
-// F3 captures in every build for now
-bool CaptureOn() { return true; }
+bool CaptureOn() { return logx::kVerbose; }
 
 void LogPerf() {
     static PerfClock::time_point perf_start = PerfClock::now();

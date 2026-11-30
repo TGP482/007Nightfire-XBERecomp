@@ -43,7 +43,7 @@ constexpr uint32_t kRecordPage = 0x1BC;
 constexpr uint32_t kMakeWidget = 0x42;    // (definition): make a widget on that page
 constexpr uint32_t kFinishWidget = 0x51;  // (widget): the loader is done with it
 // widget and page messages, (widget, message, a, b); a page is told of a finished widget too
-constexpr uint32_t kWidgetMessage = 0x72630;
+constexpr uint32_t kPostMessage = 0x72630;
 constexpr uint32_t kPageMessage = 0x95820;
 constexpr uint32_t kSetLabel = 0x18;  // (text, string id): the text when given, else the string
 constexpr uint32_t kPressed = 0x4B;   // page message (button, 0), as 0x70FE0 posts it
@@ -148,9 +148,9 @@ void MakeQuit(X86Context& ctx, uint32_t record, const std::vector<Message>& sent
     for (uint32_t i = 0; i < kEventSlotCount; i++) kernel::W32(quit + kEventSlots + i * 4, 0);
     for (const Message& m : sent) {
         if (m.id == kSetLabel) {
-            kernel::CallGuest(ctx, kWidgetMessage, {quit, kSetLabel, Scratch() + kLabelAt, 0});
+            kernel::CallGuest(ctx, kPostMessage, {quit, kSetLabel, Scratch() + kLabelAt, 0});
         } else {
-            kernel::CallGuest(ctx, kWidgetMessage, {quit, m.id, m.a, m.b});
+            kernel::CallGuest(ctx, kPostMessage, {quit, m.id, m.a, m.b});
         }
     }
     kernel::CallGuest(ctx, kRecordMessage, {record, kFinishWidget, quit, 0});
@@ -229,7 +229,7 @@ X86_FUNC(sub_000959E0) {
     uint32_t focus = R32(page + kPageFocus);
     uint32_t box = R32(kDescriptionBox);
     if (!box || !focus || R32(focus + kId) != kQuitId) return;
-    kernel::CallGuest(ctx, kWidgetMessage, {box, kSetLabel, Scratch() + kDescriptionAt, 0});
+    kernel::CallGuest(ctx, kPostMessage, {box, kSetLabel, Scratch() + kDescriptionAt, 0});
 }
 
 // the main menu's handler, cdecl (player, page, page id, message, a, b): the popup's answer

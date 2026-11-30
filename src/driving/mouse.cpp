@@ -7,7 +7,7 @@
 #include "common/menu.h"
 #include "common/mouse_keyboard.h"
 #include "common/options.h"
-#include "driving/frame_rate.h"
+#include "driving/fpsfixes/frame_rate.h"
 #include "xdk/hle.h"
 
 // A turret's look (0xB7AE0) sets its camera's turn rates from the sticks, turns a frame (+0x700 across, right

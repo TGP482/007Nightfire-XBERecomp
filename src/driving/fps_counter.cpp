@@ -26,7 +26,7 @@ constexpr uint32_t kFontLine = 0x110;  // CONTINUE
 constexpr uint32_t kSetFont = 0xD6EB0;   // (text object)
 constexpr uint32_t kSetScale = 0xD61E0;  // (x scale, y scale)
 constexpr uint32_t kDrawText = 0xD6520;  // (text, x, y)
-constexpr uint32_t kFlush = 0xD6DA0;
+constexpr uint32_t kFlushText = 0xD6DA0;
 constexpr uint32_t kRendererColour = 0x50;
 
 constexpr uint32_t kConvertColour = 0x75C40;  // cdecl (0xAARRGGBB): the renderer's colour, as 0x15A5C0 makes its own
@@ -116,6 +116,6 @@ void DrivingFpsCounter(X86Context& ctx, uint8_t*) {
     float across = frame.wide ? asked * share / kNarrow : asked;  // 0xD6520 narrows the glyphs to a 16:9 frame's 4:3
     DrawAt(ctx, renderer, across, asked, Colour(ctx, kBlack), Request(frame, left + kShadow, top + kShadow));
     DrawAt(ctx, renderer, across, asked, Colour(ctx, kWhite), Request(frame, left, top));
-    CallThis(ctx, kFlush, renderer);
+    CallThis(ctx, kFlushText, renderer);
     if (frame.wide) d3d::BoxToWide(true);
 }

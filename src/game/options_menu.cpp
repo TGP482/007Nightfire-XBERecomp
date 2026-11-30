@@ -77,7 +77,7 @@ constexpr uint32_t kDefW = 0x1C;  // s16
 
 // guest functions
 constexpr uint32_t kRecordMessage = 0x92C40;  // (record, message, a, b)
-constexpr uint32_t kWidgetMessage = 0x72630;  // (widget, message, a, b)
+constexpr uint32_t kPostMessage = 0x72630;  // (widget, message, a, b)
 constexpr uint32_t kPageMessage = 0x95820;    // (page, message, a, b)
 constexpr uint32_t kSendToId = 0x72820;       // (player, id, message, a, b)
 constexpr uint32_t kSendToSub = 0x728F0;      // (player, id, sub, message, a, b)
@@ -220,9 +220,9 @@ uint32_t MakeTab(X86Context& ctx, uint32_t record, const std::vector<Message>& s
     for (uint32_t i = 0; i < kEventSlotCount; i++) kernel::W32(tab + kEventSlots + i * 4, 0);
     for (const Message& m : sent) {
         if (m.id == kSetLabel) {
-            kernel::CallGuest(ctx, kWidgetMessage, {tab, kSetLabel, Scratch() + kLabelAt, 0});
+            kernel::CallGuest(ctx, kPostMessage, {tab, kSetLabel, Scratch() + kLabelAt, 0});
         } else {
-            kernel::CallGuest(ctx, kWidgetMessage, {tab, m.id, m.a, m.b});
+            kernel::CallGuest(ctx, kPostMessage, {tab, m.id, m.a, m.b});
         }
     }
     kernel::CallGuest(ctx, kRecordMessage, {record, kFinishWidget, tab, 0});

@@ -4,7 +4,7 @@
 
 #include "common/aspect.h"
 #include "common/options.h"
-#include "driving/frame_rate.h"
+#include "driving/fpsfixes/frame_rate.h"
 #include "xdk/hle.h"
 
 // Field of view: the view's draw (0x96EB0) takes the camera's angle (+0xB4, 33 unzoomed) twice as its horizontal

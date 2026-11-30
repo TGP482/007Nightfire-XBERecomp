@@ -285,19 +285,19 @@ call = "DebugFrame"
 at = 0x70A72
 call = "ReserveBatchLists"
 
-# the gadgets recharge on a 60 fps clock (src/game/gadget_recharge.cpp)
+# the gadgets recharge on a 60 fps clock (src/game/fpsfixes/gadget_recharge.cpp)
 [[hook]]
 at = 0xADA5C
 call = "GadgetRecharge"
 on_true = 0xADB97
 
-# crouched and slowed walks settle at their 60 fps speed (src/game/movement.cpp)
+# crouched and slowed walks settle at their 60 fps speed (src/game/fpsfixes/movement.cpp)
 [[hook]]
 at = 0xAA024
 call = "WalkSpeed"
 on_true = 0xAA048
 
-# the grapple pulls and times out as at 60 fps (src/game/movement.cpp)
+# the grapple pulls and times out as at 60 fps (src/game/fpsfixes/movement.cpp)
 [[hook]]
 at = 0xAA4A9
 call = "GrapplePull"
@@ -341,13 +341,13 @@ call = "ZeroGravityMouse"
 at = 0xAAE6E
 call = "FlyMouse"
 
-# an animation change with every layer taken skips its blend (src/game/frame_rate.cpp)
+# an animation change with every layer taken skips its blend (src/game/fpsfixes/frame_rate.cpp)
 [[hook]]
 at = 0x33F86
 call = "SkipBlendWithoutLayer"
 on_true = 0x33FC3
 
-# the ammo panel shows a new weapon's name for a second at any frame rate (src/game/ammo_counter.cpp)
+# the ammo panel shows a new weapon's name for a second at any frame rate (src/game/fpsfixes/ammo_counter.cpp)
 [[hook]]
 at = 0xB231A
 call = "AmmoNameStart"
@@ -358,25 +358,25 @@ at = 0xB2341
 call = "AmmoNameStep"
 on_true = 0xB2349
 
-# a level timer's delay is made in console frames (src/game/level_timers.cpp)
+# a level timer's delay is made in console frames (src/game/fpsfixes/level_timers.cpp)
 [[hook]]
 at = 0x2011A
 call = "TimerDelayFrames"
 on_true = 0x20120
 
-# a door with no open time opens in a second of console frames (src/game/doors.cpp)
+# a door with no open time opens in a second of console frames (src/game/fpsfixes/doors.cpp)
 [[hook]]
 at = 0x2F6D9
 call = "DoorDefaultOpenTime"
 
-# a helicopter flies its path at its 60 fps speed (src/game/helicopter.cpp)
+# a helicopter flies its path at its 60 fps speed (src/game/fpsfixes/helicopter.cpp)
 [[hook]]
 at = 0x6BC68
 call = "HelicopterPathStep"
 on_true = 0x6BC7C
 on_false = 0x6BC8F
 
-# its gun, muzzle flash and start delay count 60 fps frames (src/game/helicopter.cpp)
+# its gun, muzzle flash and start delay count 60 fps frames (src/game/fpsfixes/helicopter.cpp)
 [[hook]]
 at = 0x6C003
 call = "HelicopterStartDelay"
@@ -394,25 +394,25 @@ call = "HelicopterGunCount"
 on_true = 0x6BE5E
 on_false = 0x6BD87
 
-# a mini helicopter bobs and turns its rotors at their 60 fps speed (src/game/helicopter.cpp)
+# a mini helicopter bobs and turns its rotors at their 60 fps speed (src/game/fpsfixes/helicopter.cpp)
 [[hook]]
 at = 0x27AE6
 call = "CopterBob"
 on_true = 0x27B5F
 
-# triggered scenery animations play at their 60 fps speed (src/game/scenery_animations.cpp)
+# triggered scenery animations play at their 60 fps speed (src/game/fpsfixes/scenery_animations.cpp)
 [[hook]]
 at = 0x6C7B4
 call = "TriggeredAnimationStep"
 on_true = 0x6C7B9
 
-# Equinox's sky turns at its 60 fps speed (src/game/sky_turn.cpp)
+# Equinox's sky turns at its 60 fps speed (src/game/fpsfixes/sky_turn.cpp)
 [[hook]]
 at = 0xDA072
 call = "SkyTurn"
 on_true = 0xDA097
 
-# debris shards fade and spin at their 60 fps speed (src/game/debris.cpp)
+# debris shards fade and spin at their 60 fps speed (src/game/fpsfixes/debris.cpp)
 [[hook]]
 at = 0xCD010
 call = "DebrisFade"
@@ -424,13 +424,13 @@ at = 0xCD077
 call = "DebrisSpin"
 on_true = 0xCD088
 
-# particles fade at their 60 fps speed (src/game/particles.cpp)
+# particles fade at their 60 fps speed (src/game/fpsfixes/particles.cpp)
 [[hook]]
 at = 0xCD8BB
 call = "ParticleColourStep"
 on_true = 0xCD8DF
 
-# a falling particle with no room falls with no floor (src/game/particles.cpp)
+# a falling particle with no room falls with no floor (src/game/fpsfixes/particles.cpp)
 [[hook]]
 at = 0xCD5BA
 call = "ParticleWithoutRoom"
@@ -446,7 +446,7 @@ at = 0xCD68A
 call = "ParticleWithoutRoom"
 on_true = 0xCD6A3
 
-# a hit's smoke emitters puff on 60 fps frames (src/game/particles.cpp)
+# a hit's smoke emitters puff on 60 fps frames (src/game/fpsfixes/particles.cpp)
 [[hook]]
 at = 0xCD7AC
 call = "PuffEmitterWaits"
@@ -459,7 +459,7 @@ call = "SmokeEmitterDue"
 on_true = 0xCD85C
 on_false = 0xCD8BB
 
-# a window's glass shards wait, fall and fade at their 60 fps speed (src/game/glass_shards.cpp)
+# a window's glass shards wait, fall and fade at their 60 fps speed (src/game/fpsfixes/glass_shards.cpp)
 [[hook]]
 at = 0x1FC70
 call = "GlassShardTimes"
@@ -475,30 +475,30 @@ at = 0x1FE7A
 call = "GlassShardAlpha"
 on_true = 0x1FE80
 
-# lasers wear a thrown bomb down at their 60 fps rate (src/game/bomb_damage.cpp)
+# lasers wear a thrown bomb down at their 60 fps rate (src/game/fpsfixes/bomb_damage.cpp)
 [[hook]]
 at = 0x22965
 call = "BombLaserDamage"
 on_true = 0x2298F
 
-# a stunner hit steps a character's stun count by its 60 fps step (src/game/stun_count.cpp)
+# a stunner hit steps a character's stun count by its 60 fps step (src/game/fpsfixes/stun_count.cpp)
 [[hook]]
 at = 0x3E78E
 call = "StunCount"
 on_true = 0x3E79D
 
-# a shot's muzzle glow lasts its 60 fps frames (src/game/muzzle_glow.cpp)
+# a shot's muzzle glow lasts its 60 fps frames (src/game/fpsfixes/muzzle_glow.cpp)
 [[hook]]
 at = 0xAE552
 call = "GlowCount"
 on_true = 0xAE568
 
-# a laser or stunner beam shows for a 60 fps frame after its shot (src/game/beams.cpp)
+# a laser or stunner beam shows for a 60 fps frame after its shot (src/game/fpsfixes/beams.cpp)
 [[hook]]
 at = 0xBB35D
 call = "BeamHolds"
 
-# a laser turret's beam and its glow show for a 60 fps frame after its shot (src/game/beams.cpp)
+# a laser turret's beam and its glow show for a 60 fps frame after its shot (src/game/fpsfixes/beams.cpp)
 [[hook]]
 at = 0x2873B
 call = "TurretBeamShot"
@@ -512,7 +512,7 @@ at = 0xCD005
 call = "TurretPieceHolds"
 on_true = 0xCD08F
 
-# a mounted turret's aim sways at its 60 fps speed (src/game/turret_sway.cpp)
+# a mounted turret's aim sways at its 60 fps speed (src/game/fpsfixes/turret_sway.cpp)
 [[hook]]
 at = 0x280F6
 call = "TurretSwayEase"
@@ -521,7 +521,7 @@ call = "TurretSwayEase"
 at = 0x2810B
 call = "TurretSwayEase"
 
-# a flash grenade blinds for its time at any frame rate (src/game/flash_grenade.cpp)
+# a flash grenade blinds for its time at any frame rate (src/game/fpsfixes/flash_grenade.cpp)
 [[hook]]
 at = 0x22750
 call = "FlashBlindTime"
@@ -531,7 +531,7 @@ at = 0xAB0C3
 call = "FlashBlindStep"
 on_true = 0xAB0D5
 
-# a grenade bounces off and comes to rest as at the console rate (src/game/grenade_bounce.cpp)
+# a grenade bounces off and comes to rest as at the console rate (src/game/fpsfixes/grenade_bounce.cpp)
 [[hook]]
 at = 0x21FA9
 call = "GrenadeBouncePush"
@@ -540,7 +540,7 @@ call = "GrenadeBouncePush"
 at = 0x22036
 call = "GrenadeRestSpeed"
 
-# a shot tests for hits once per 60 fps frame, as its 60 fps step would (src/game/shot_hits.cpp)
+# a shot tests for hits once per 60 fps frame, as its 60 fps step would (src/game/fpsfixes/shot_hits.cpp)
 [[hook]]
 at = 0x23DC3
 call = "ShotWaits"

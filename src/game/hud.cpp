@@ -8,7 +8,7 @@
 
 #include "common/aspect.h"
 #include "common/options.h"
-#include "game/animated_textures.h"
+#include "game/fpsfixes/animated_textures.h"
 #include "xdk/hle.h"
 
 // The 2D is laid out on the 640x480 frame, which a wider output shows at its own shape. While a player's view, the

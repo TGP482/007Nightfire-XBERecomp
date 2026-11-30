@@ -313,7 +313,7 @@ call = "DrivingFilmScaleLatch"
 at = 0x130A18
 call = "DrivingFilmScale"
 
-# a film's picture is drawn again until the next is due, so only the film plays at its rate (src/driving/film_rate.cpp)
+# a film's picture is drawn again until the next is due, so only the film plays at its rate (src/driving/fpsfixes/film_rate.cpp)
 [[hook]]
 at = 0x130A5B
 call = "DrivingFilmRedraw"
@@ -359,18 +359,18 @@ call = "DrivingCullFov"
 at = 0x8782E
 call = "DrivingCameraType"
 
-# cutscenes are drawn between their last two ticks: the camera (src/driving/cutscene_motion.cpp)
+# cutscenes are drawn between their last two ticks: the camera (src/driving/fpsfixes/cutscene_motion.cpp)
 [[hook]]
 at = 0x96EF0
 call = "DrivingCameraCopy"
 
-# real time updates: the audio clock and game time count whole console ticks (src/driving/frame_rate.cpp)
+# real time updates: the audio clock and game time count whole console ticks (src/driving/fpsfixes/frame_rate.cpp)
 [[hook]]
 at = 0x4DDD5
 call = "DrivingTickless"
 on_true = 0x4DDF2
 
-# ticks times the step (0x234E30) give seconds again (src/driving/tick_steps.cpp)
+# ticks times the step (0x234E30) give seconds again (src/driving/fpsfixes/tick_steps.cpp)
 [[hook]]
 at = 0x44415
 call = "DrivingStepRate"
@@ -445,7 +445,7 @@ at = 0x3E2F7
 call = "DrivingTickless"
 on_true = 0x3E2FC
 
-# cars: per tick counts run on whole ticks, per tick steps scale to the update (src/driving/vehicle_steps.cpp)
+# cars: per tick counts run on whole ticks, per tick steps scale to the update (src/driving/fpsfixes/vehicle_steps.cpp)
 [[hook]]
 at = 0x6A882  # +0x29D countdown
 call = "DrivingTickless"
@@ -707,7 +707,7 @@ call = "DrivingPlaneBankEase"
 at = 0x6E0F9
 call = "DrivingPlaneBankEase"
 
-# homing missile (0x60110): turn steps and slerp shares per tick (src/driving/weapon_steps.cpp)
+# homing missile (0x60110): turn steps and slerp shares per tick (src/driving/fpsfixes/weapon_steps.cpp)
 [[hook]]
 at = 0x601C7  # turn step toward the target
 call = "DrivingStepAmount"
@@ -831,7 +831,7 @@ at = 0x2F0C2  # +0x200 countdown
 call = "DrivingTickless"
 on_true = 0x2F0D7
 
-# player camera: runs once per update, its eases and steps per tick scale to it (src/driving/camera_steps.cpp)
+# player camera: runs once per update, its eases and steps per tick scale to it (src/driving/fpsfixes/camera_steps.cpp)
 [[hook]]
 at = 0x877FE
 call = "DrivingCameraStale"
@@ -1075,7 +1075,7 @@ call = "DrivingStepFactor"
 at = 0x86A8B
 call = "DrivingStepFactor"
 
-# path players (0x7FBC0): AI path cars and AIPathAnim cameras move on the game clock (src/driving/path_steps.cpp)
+# path players (0x7FBC0): AI path cars and AIPathAnim cameras move on the game clock (src/driving/fpsfixes/path_steps.cpp)
 [[hook]]
 at = 0x3E665
 call = "DrivingPathClock"
@@ -1102,7 +1102,7 @@ call = "DrivingPathRate"
 at = 0x7FE61
 call = "DrivingPathRate"
 
-# collision damage lands from one update a tick (src/driving/collision_damage.cpp)
+# collision damage lands from one update a tick (src/driving/fpsfixes/collision_damage.cpp)
 [[hook]]
 at = 0xAD54C  # world
 call = "DrivingHitAgainEsi"
@@ -1128,7 +1128,7 @@ at = 0xB0912  # its damage
 call = "DrivingHitAgainEsi"
 on_true = 0xB093F
 
-# people, rumble, rules and props: steps per tick scale to the update (src/driving/world_steps.cpp)
+# people, rumble, rules and props: steps per tick scale to the update (src/driving/fpsfixes/world_steps.cpp)
 [[hook]]
 at = 0x19721  # animation time step
 call = "DrivingStepAmount"
@@ -1191,7 +1191,7 @@ at = 0xBCCBB  # proximity beep counts ticks
 call = "DrivingTickless"
 on_true = 0xBCCBC
 
-# drawn each frame: trail points and aging sprites move on whole ticks (src/driving/tick_steps.cpp)
+# drawn each frame: trail points and aging sprites move on whole ticks (src/driving/fpsfixes/tick_steps.cpp)
 [[hook]]
 at = 0x5D557  # a trail point
 call = "DrivingFrameTickless"
@@ -1207,7 +1207,7 @@ at = 0xD56F2  # sprite age +0x68
 call = "DrivingFrameTickless"
 on_true = 0xD56F3
 
-# a handed back sprite effect is deleted rather than reused (src/driving/effect_pool.cpp)
+# a handed back sprite effect is deleted rather than reused (src/driving/fpsfixes/effect_pool.cpp)
 [[hook]]
 at = 0xA2C4F
 call = "DrivingEffectHandedBack"

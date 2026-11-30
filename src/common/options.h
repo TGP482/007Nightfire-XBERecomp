@@ -21,8 +21,12 @@ inline constexpr float kMinDeadZone = 0.1f;
 inline constexpr uint32_t kMinVibration = 10;
 inline constexpr uint32_t kMaxVibration = 200;
 inline constexpr uint32_t kGameFov = 75;  // the game's 60 degrees vertical as horizontal degrees on a 4:3 frame
-// the F10 DEBUG page and its cheats, in every build for now
+// the F10 DEBUG page and its cheats, debug builds only
+#ifdef NDEBUG
+inline constexpr bool kDebug = false;
+#else
 inline constexpr bool kDebug = true;
+#endif
 bool HasNoclip();  // each image's debug.cpp
 void EndScene();  // each image's motion_vectors.cpp: the scene is drawn, TAA resolves it
 // the game's language ids (0xDBE10)

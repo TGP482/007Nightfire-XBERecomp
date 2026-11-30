@@ -278,7 +278,7 @@ constexpr float kAoMaxSpan = 0.15f;  // most pixels the radius may span, as a sh
 constexpr float kAoRadius = 0.8f;    // world units, the engine's are metres
 
 // diagnostics
-bool CaptureOn();  // F3 captures in every build for now
+bool CaptureOn();  // F3 captures, debug builds only
 void LogPerf();    // once a second with diag::Perf
 
 // guest values
