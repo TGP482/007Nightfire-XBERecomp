@@ -8,7 +8,8 @@
 // the output decides instead, and the 3D view (0x96960) takes the output's own shape, so a 4:3 output plays the
 // console's 4:3. The HUD and the pause menu are laid out for a 16:9 screen, so they keep that shape in the middle.
 // On a wider screen the full screen overlays drawn before it reach the edges, and the health ring and the ammo
-// panel sit at the screen's sides as they do on a 16:9 one.
+// panel sit at the screen's sides as they do on a 16:9 one. The HUD's builder (0xDAB50) moves its side panels out
+// for a widescreen display once; they follow the output's shape after, so a 4:3 one keeps them on screen.
 namespace {
 
 using kernel::G;
@@ -35,6 +36,51 @@ constexpr uint32_t kRenderer = 0x18;
 constexpr uint32_t kFlushText = 0xD6DA0;
 constexpr float kLeftSide = 0.0f;
 constexpr float kRightSide = 1.0f;
+
+// the HUD (0x23F44C), its pieces' layouts as 0xDAB50 moves them out on a widescreen display: x first
+constexpr uint32_t kHud = 0x23F44C;
+constexpr uint32_t kRightPieces[] = {0x24, 0x28, 0x84, 0x88, 0x8C, 0x90, 0x94, 0x98, 0x9C};  // ammo panel, gadgets
+constexpr uint32_t kLeftFirst = 0x2C;  // the health ring's pieces and border
+constexpr uint32_t kLeftEnd = 0x6C;
+constexpr uint32_t kStatusFirst = 0xAC;  // the status message's backs, widened both ways
+constexpr uint32_t kStatusEnd = 0xD0;
+constexpr uint32_t kRechargeBar = 0x228;
+// a status back's quad: x of its left corners, then of its right ones
+constexpr uint32_t kQuadLeft[] = {0x40, 0x50};
+constexpr uint32_t kQuadRight[] = {0x48, 0x58};
+constexpr float kSideShift = 78.0f;  // 0x1A0064
+
+uint32_t g_hud = 0;  // the HUD whose layout is known
+bool g_hud_wide = false;
+
+void MoveX(uint32_t layout, float shift) { G<float>(layout) += shift; }
+
+void ShiftSidePanels(uint32_t hud, float shift) {
+    for (uint32_t piece : kRightPieces) MoveX(R32(hud + piece), shift);
+    for (uint32_t piece = kLeftFirst; piece < kLeftEnd; piece += 4) MoveX(R32(hud + piece), -shift);
+    for (uint32_t piece = kStatusFirst; piece < kStatusEnd; piece += 4) {
+        uint32_t quad = R32(hud + piece);
+        for (uint32_t x : kQuadLeft) MoveX(quad + x, -shift);
+        for (uint32_t x : kQuadRight) MoveX(quad + x, shift);
+    }
+    MoveX(R32(hud + kRechargeBar), shift);
+}
+
+// the layout the HUD was built with; another display mode than these two is left as built
+void LatchHudLayout(uint32_t display) {
+    g_hud = R32(kHud);
+    bool wide = G<uint8_t>(display + kDisplayWide) != 0;
+    uint32_t mode = R32(display + kDisplayMode);
+    g_hud_wide = wide;
+    if (wide ? mode != kWideMode : mode != kNarrowMode) g_hud = 0;
+}
+
+void UpdateHudLayout(bool wide) {
+    uint32_t hud = R32(kHud);
+    if (!hud || hud != g_hud || wide == g_hud_wide) return;
+    ShiftSidePanels(hud, wide ? kSideShift : -kSideShift);
+    g_hud_wide = wide;
+}
 
 using GuestFn = void (*)(X86Context&, uint8_t*);
 
@@ -67,6 +113,16 @@ void game::FollowOutputAspect() {
     uint32_t mode = R32(display + kDisplayMode);
     if (mode == kNarrowMode || mode == kWideMode) kernel::W32(display + kDisplayMode, wide ? kWideMode : kNarrowMode);
     G<float>(kWideViewAspect) = OutputAspect();
+    UpdateHudLayout(wide);
+}
+
+// the HUD's builder, thiscall: built for the output's shape
+X86_EXTERN_FUNC(__imp__sub_000DAB50);
+X86_FUNC(sub_000DAB50) {
+    game::FollowOutputAspect();
+    __imp__sub_000DAB50(ctx, base);
+    uint32_t display = R32(kDisplay);
+    if (display) LatchHudLayout(display);
 }
 
 // the HUD's frame, thiscall: its pieces, its 3D icons and the pause menu (0xE1970)
