@@ -14,7 +14,8 @@ uint32_t FrameTicksCrossed();
 uint32_t UpdateCount();
 uint32_t TickUpdate();  // the UpdateCount of the update that crossed the last console tick
 double TickCarry();  // of a tick, real time the game clock has not counted yet
-double Between();    // in a cutscene, the share of the next tick the frame is drawn at, else 1
+double Between();    // in a cutscene, the share of the ticks since the last draw the frame is drawn at, else 1
+double TickShare();  // in a cutscene, the share of the next tick the frame is drawn at, else 1
 uint32_t FrameCount();  // of the game loop
 
 double Ease(double gain);      // a share taken once per tick, for this update

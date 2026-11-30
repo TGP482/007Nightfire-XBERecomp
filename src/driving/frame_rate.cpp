@@ -36,7 +36,7 @@ constexpr uint32_t kClockCount = 0xE44;
 constexpr uint32_t kPaused = 3;
 
 constexpr double kTickSeconds = 0.016;
-constexpr double kMinRate = 30.0;   // a longer frame slows the game down, as on the console
+constexpr double kMinRate = 10.0;   // a longer frame (a load) slows the game down rather than jump
 constexpr double kSmoothing = 0.1;  // of each frame's length, so its jitter does not reach the step
 
 struct Time {
@@ -49,7 +49,9 @@ struct Time {
     uint32_t tick_update = 0;
     uint32_t ticks = 0;  // added to the scheduler, for its half count
     double whole_carry = 0.0;  // of a tick, for cutscenes
-    double between = 1.0;      // share of the next tick a cutscene frame is drawn at
+    double tick_share = 1.0;   // share of the next tick a cutscene frame is drawn at
+    double between = 1.0;      // the same, as a share of the ticks since the last draw that ran any
+    uint32_t span = 1;         // ticks the last frame that ran any ran
     uint32_t frames = 0;
 };
 
@@ -73,12 +75,15 @@ double ShareOfNextTick(uint32_t scheduler) {
     if (speed <= 0.0f || G<uint8_t>(scheduler + kOwnLoop)) return 1.0;
     uint32_t pending = G<uint32_t>(kTicks) - G<uint32_t>(scheduler + kLastTick);
     uint32_t due = uint32_t(pending * speed);
-    if (due > 1) return 1.0;  // a slow frame shows its last tick
-    bool runs = due > 0;
+    if (due > 0) g_time.span = due;
     double counts_per_tick = speed >= 1.0f ? 1.0 : std::ceil(1.0 / speed - 1e-6);
-    double since = (runs ? 0.0 : pending) + g_time.whole_carry;
+    double since = (due > 0 ? 0.0 : pending) + g_time.whole_carry;
     return std::min(since / counts_per_tick, 1.0);
 }
+
+// the drawn frame between the last draw's ticks and the last tick, a tick behind real time: below 62.5 fps a frame
+// sometimes runs two ticks, and showing the last of them skipped one
+double ShareSinceDraw() { return (g_time.span - 1 + g_time.tick_share) / g_time.span; }
 
 // the draw list's phases and their commands, as the scheduler runs them after its last tick (0x5BBA9)
 void DrawAgain(X86Context& ctx, uint32_t scheduler) {
@@ -110,6 +115,7 @@ uint32_t UpdateCount() { return g_time.updates; }
 uint32_t TickUpdate() { return g_time.tick_update; }
 double TickCarry() { return g_time.carry; }
 double Between() { return g_time.between; }
+double TickShare() { return g_time.tick_share; }
 uint32_t FrameCount() { return g_time.frames; }
 
 double Ease(double gain) {
@@ -158,7 +164,8 @@ X86_FUNC(sub_0005BA80) {
     AddSchedulerTicks(updates);
     g_time.frames++;
     bool paused = G<uint32_t>(kClock + kClockState) == kPaused;
-    g_time.between = cutscene && !paused ? ShareOfNextTick(scheduler) : 1.0;
+    g_time.tick_share = cutscene && !paused ? ShareOfNextTick(scheduler) : 1.0;
+    g_time.between = ShareSinceDraw();
     uint32_t last_tick = G<uint32_t>(scheduler + kLastTick);
     __imp__sub_0005BA80(ctx, base);
     if (cutscene && G<uint32_t>(scheduler + kLastTick) == last_tick) DrawAgain(ctx, scheduler);
