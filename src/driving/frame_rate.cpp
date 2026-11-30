@@ -34,6 +34,10 @@ constexpr uint32_t kStep = 0x234E30;  // seconds
 constexpr uint32_t kClockState = 0xE34;
 constexpr uint32_t kClockCount = 0xE44;
 constexpr uint32_t kPaused = 3;
+// the draw's time
+constexpr uint32_t kDrawTicks = 0x1C465C;
+constexpr uint32_t kDrawTurn = 0x1C4688;  // the ticks times the turn rate
+constexpr uint32_t kTurnRate = 0x1C467C;
 
 constexpr double kTickSeconds = 0.016;
 constexpr double kMinRate = 10.0;   // a longer frame (a load) slows the game down rather than jump
@@ -53,6 +57,7 @@ struct Time {
     double between = 1.0;      // the same, as a share of the ticks since the last draw that ran any
     uint32_t span = 1;         // ticks the last frame that ran any ran
     uint32_t frames = 0;
+    uint32_t frame_updates = 1;
 };
 
 Time g_time;
@@ -117,6 +122,8 @@ double TickCarry() { return g_time.carry; }
 double Between() { return g_time.between; }
 double TickShare() { return g_time.tick_share; }
 uint32_t FrameCount() { return g_time.frames; }
+uint32_t FrameUpdates() { return g_time.frame_updates; }
+uint32_t DrawSpan() { return g_time.span; }
 
 double Ease(double gain) {
     if (gain <= 0.0 || gain >= 1.0) return gain;
@@ -157,6 +164,7 @@ X86_FUNC(sub_0005BA80) {
         ticks = updates;
     }
     g_time.frame_ticks = ticks;
+    g_time.frame_updates = updates;
     g_time.update_ticks = updates ? ticks / updates : 1.0;
     g_time.frame_crossed = 0;
     int32_t rate = G<int32_t>(kRate);
@@ -186,6 +194,18 @@ X86_FUNC(sub_000B2620) {
         g_time.frame_crossed += whole;
         g_time.updates++;
         if (whole > 0) g_time.tick_update = g_time.updates;
+        if (driving::Cutscene()) driving::StartCutsceneTick();
     }
     kernel::Return(ctx, ctx.eax, 0);
+}
+
+// the draw's time, the clock's whole ticks, poses node animations (0x8A640 on) and shell casings (0xA92A0), so they
+// stepped at 62.5 Hz; it takes the part of a tick real time has run too, a tick behind in a cutscene
+X86_EXTERN_FUNC(__imp__sub_000953A0);
+X86_FUNC(sub_000953A0) {
+    __imp__sub_000953A0(ctx, base);
+    double ticks = double(G<uint32_t>(kClock + kClockCount));
+    ticks += driving::Cutscene() ? g_time.tick_share - 1.0 : g_time.carry;
+    G<float>(kDrawTicks) = float(ticks);
+    G<float>(kDrawTurn) = float(G<float>(kTurnRate) * ticks);
 }

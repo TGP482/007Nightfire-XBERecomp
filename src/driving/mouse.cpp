@@ -63,6 +63,8 @@ struct LookTurn {
     float up_down = 0.0f;
 };
 
+LookTurn Scaled(LookTurn turn, float share) { return {turn.across * share, turn.up_down * share}; }
+
 LookTurn MouseTurn(bool aim) {
     float dx;
     float dy;
@@ -77,6 +79,24 @@ LookTurn GyroTurn() {
     if (app::MenuOpen()) return {};
     float yaw = o.invert_pad_x ? -turn.yaw : turn.yaw;
     return {-yaw * kTurnsPerDegree, turn.pitch * kTurnsPerDegree};
+}
+
+// The mouse and the gyro are taken once a frame and spread evenly over its updates. Taken whole by the first, a frame
+// of two ticks turned on one only, and the viewmodel, posed from the last tick's camera, shook against the view.
+struct FrameTurn {
+    uint32_t frame = UINT32_MAX;
+    LookTurn mouse;
+    LookTurn gyro;
+};
+
+const FrameTurn& TakeFrameTurn(FrameTurn& turn, bool aim) {
+    uint32_t frame = driving::FrameCount();
+    if (turn.frame == frame) return turn;
+    float share = 1.0f / float(std::max(driving::FrameUpdates(), 1u));
+    turn.frame = frame;
+    turn.mouse = Scaled(MouseTurn(aim), share);
+    turn.gyro = Scaled(GyroTurn(), share);
+    return turn;
 }
 
 uint32_t CameraRecord(uint32_t character) {
@@ -159,8 +179,10 @@ X86_FUNC(sub_000857D0) {
     if (input) {
         bool aiming = G<uint8_t>(input + kAiming);
         if (aiming && StaticAim()) zone = ShutDeadZone(character);
-        LookTurn mouse = MouseTurn(aiming);
-        LookTurn gyro = GyroTurn();
+        static FrameTurn frame_turn;
+        const FrameTurn& turn = TakeFrameTurn(frame_turn, aiming);
+        LookTurn mouse = turn.mouse;
+        LookTurn gyro = turn.gyro;
         float zoom = G<float>(character + kCharacterFov) / kUnzoomedFov;
         bool moved = mouse.across != 0.0f || mouse.up_down != 0.0f;
         if (moved && aiming) mouse = MoveSight(character, mouse, zoom);
@@ -179,8 +201,10 @@ X86_FUNC(sub_00060110) {
     if (!player || R32(player + kPlayerCamera) != camera) return __imp__sub_00060110(ctx, base);
     const game::Options& o = game::Opt();
     bool pad = !input::KeyboardActive();
-    LookTurn mouse = MouseTurn(false);
-    LookTurn gyro = GyroTurn();
+    static FrameTurn frame_turn;
+    const FrameTurn& turn = TakeFrameTurn(frame_turn, false);
+    LookTurn mouse = turn.mouse;
+    LookTurn gyro = turn.gyro;
     float kept = float(driving::Ease(kTurnKept));
     float across_sensitivity = pad ? o.pad_horizontal_sensitivity : 1.0f;
     float up_down_sensitivity = pad ? o.pad_vertical_sensitivity : 1.0f;

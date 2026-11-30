@@ -16,7 +16,9 @@ uint32_t TickUpdate();  // the UpdateCount of the update that crossed the last c
 double TickCarry();  // of a tick, real time the game clock has not counted yet
 double Between();    // in a cutscene, the share of the ticks since the last draw the frame is drawn at, else 1
 double TickShare();  // in a cutscene, the share of the next tick the frame is drawn at, else 1
+uint32_t DrawSpan();  // in a cutscene, the ticks between the last two draws that ran any
 uint32_t FrameCount();  // of the game loop
+uint32_t FrameUpdates();  // the updates this frame runs, whole ticks in a cutscene
 
 double Ease(double gain);      // a share taken once per tick, for this update
 double Decay(double factor);   // a factor applied once per tick, for this update
@@ -26,6 +28,7 @@ void AddSteps(X86Context& ctx, double step);       // st0 = value + step
 void ApplyFactor(X86Context& ctx, double factor);  // st0 = value * factor
 void ScaleShare(X86Context& ctx, double share);    // st0 = difference, about to be multiplied by share
 
+void StartCutsceneTick();  // cutscene_motion.cpp: a cutscene tick starts, before the game runs it
 bool Cutscene();  // fov.cpp: a cutscene's camera, the opening level's sniper or a scene the level's script plays
 
 }  // namespace driving
