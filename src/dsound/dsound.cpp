@@ -112,6 +112,7 @@ enum MixBin : uint32_t {
     kCrosstalkBackRight,
     kFirstSend,  // effect sends from here up
 };
+constexpr uint32_t kI3dl2 = kFirstSend;  // the I3DL2 reverb's send
 constexpr uint32_t kBins = dsp::kBins;
 constexpr uint32_t kInvalidCall = 0x88780032u;  // DSERR_INVALIDCALL
 constexpr uint32_t kMaxChannels = 8;
@@ -149,6 +150,10 @@ struct Voice {
     float volume = 1, headroom = 1;
     uint8_t nbins = 0, bin[8] = {};
     int32_t bin_mb[32] = {};  // by mix bin
+    // DSI3DL2BUFFER: direct and room levels in mB, the room level's rolloff
+    int32_t direct_mb = 0;
+    int32_t room_mb = 0;
+    float room_rolloff = 0;
     std::vector<float> curve;  // rolloff
     bool is3d = false;
     uint32_t mode = 0;  // DS3DMODE: 1 head relative, 2 disabled
@@ -330,6 +335,7 @@ struct Place {
     float front = 1;    // crosstalk front pair
     float back = 0;     // crosstalk back pair
     float centre = 1;   // centre bin
+    float room = 1;     // I3DL2 send
     float azimuth = 0;  // degrees, plus to the right
     float elevation = 0;
 };
@@ -422,7 +428,10 @@ Place Locate(const Voice& v) {
     float d[3] = {v.p[0], v.p[1], v.p[2]};
     for (int i = 0; i < 3 && !relative; i++) d[i] -= g_listener[i];
     float dist = std::sqrt(Dot(d, d));
-    at.att = Attenuation(v, dist);
+    float distance = Attenuation(v, dist);
+    at.att = distance * Db(v.direct_mb);
+    // the room level falls with distance only by its own rolloff factor
+    at.room = Db(v.room_mb + int32_t(v.room_rolloff * 2000 * std::log10(distance)));
     float right[3] = {g_top[1] * g_front[2] - g_top[2] * g_front[1], g_top[2] * g_front[0] - g_top[0] * g_front[2],
                       g_top[0] * g_front[1] - g_top[1] * g_front[0]};
     const float* front = relative ? kAhead : g_front;
@@ -443,6 +452,7 @@ Place Locate(const Voice& v) {
 
 float BinScale(const Place& at, uint32_t b) {
     if (!at.on) return 1;
+    if (b == kI3dl2) return at.room;
     if (b == kCentre) return at.att * at.centre;
     if (b == kCrosstalkFrontLeft || b == kCrosstalkFrontRight) return at.att * at.front;
     if (b == kCrosstalkBackLeft || b == kCrosstalkBackRight) return at.att * at.back;
@@ -961,6 +971,13 @@ HLE_STDCALL(IDirectSound_GetOutputLevels, 3) {
 HLE_STDCALL(DirectSoundCreateBuffer, 2) { return NewBuffer(a[0], a[1]); }
 HLE_STDCALL(IDirectSound_CreateSoundBuffer, 4) { return NewBuffer(a[1], a[2]); }
 
+// DSI3DL2BUFFER: direct at +0, room at +8, room rolloff at +0x10
+static void SetSource(Voice& v, uint32_t source) {
+    v.direct_mb = int32_t(R32(source));
+    v.room_mb = int32_t(R32(source + 8));
+    v.room_rolloff = F32(R32(source + 0x10));
+}
+
 #define BUFFER(name, nargs)                                 \
     static uint32_t buf_##name(Voice& v, const Args& a);    \
     HLE_STDCALL(IDirectSoundBuffer_##name, nargs) {         \
@@ -1095,7 +1112,10 @@ BUFFER(SetPosition, 5) {
     return 0;
 }
 BUFFER(SetVelocity, 5) { return 0; }
-BUFFER(SetI3DL2Source, 3) { return 0; }
+BUFFER(SetI3DL2Source, 3) {
+    SetSource(v, a[1]);
+    return 0;
+}
 // (this, DS3DBUFFER, apply): position at +4, distances at +0x34 and +0x38, mode at +0x3C
 BUFFER(SetAllParameters, 3) {
     for (int i = 0; i < 3; i++) v.p[i] = F32(R32(a[1] + 4 + i * 4));
@@ -1272,4 +1292,7 @@ STREAM(SetPosition, 5) {
     return 0;
 }
 STREAM(SetVelocity, 5) { return 0; }
-STREAM(SetI3DL2Source, 3) { return 0; }
+STREAM(SetI3DL2Source, 3) {
+    SetSource(v, a[1]);
+    return 0;
+}
