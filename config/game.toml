@@ -492,6 +492,20 @@ on_true = 0xAE568
 at = 0xBB35D
 call = "BeamHolds"
 
+# a laser turret's beam and its glow show for a 60 fps frame after its shot (src/game/beams.cpp)
+[[hook]]
+at = 0x2873B
+call = "TurretBeamShot"
+
+[[hook]]
+at = 0x287DF
+call = "TurretGlowShot"
+
+[[hook]]
+at = 0xCD005
+call = "TurretPieceHolds"
+on_true = 0xCD08F
+
 # a flash grenade blinds for its time at any frame rate (src/game/flash_grenade.cpp)
 [[hook]]
 at = 0x22750

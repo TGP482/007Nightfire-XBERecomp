@@ -52,12 +52,12 @@ uint32_t ShownLinks(uint32_t character) {
 }
 
 // true while the shot is less than a 60 fps frame old
-bool UpdateHeld(Shot& shot) {
+bool UpdateHeld(double& seconds, uint32_t& counted_frame) {
     uint32_t frame = R32(kFrameCount);
-    if (frame == shot.frame + 1) shot.seconds += G<float>(kStep);
-    else if (frame != shot.frame) shot.seconds = kConsoleFrame;  // a level started
-    shot.frame = frame;
-    return shot.seconds + kSlack < kConsoleFrame;
+    if (frame == counted_frame + 1) seconds += G<float>(kStep);
+    else if (frame != counted_frame) seconds = kConsoleFrame;  // a level started
+    counted_frame = frame;
+    return seconds + kSlack < kConsoleFrame;
 }
 
 void RedrawLaser(X86Context& ctx, uint32_t character, const Shot& shot) {
@@ -101,10 +101,50 @@ void BeamHolds(X86Context& ctx, uint8_t*) {
     auto found = g_shots.find(character);
     if (found == g_shots.end()) return;
     Shot& shot = found->second;
-    if (!UpdateHeld(shot)) {
+    if (!UpdateHeld(shot.seconds, shot.frame)) {
         g_shots.erase(found);
         return;
     }
     if (shot.lightning) ShowLightning(ctx, character, shot);
     else RedrawLaser(ctx, character, shot);
+}
+
+// A laser turret (kind 0x47, 0x27FC0) makes a beam object and a glow where it hits (kind 0x10, life 0) each shot,
+// which their update (0xCCFF0) removes the next frame. It fires on 60 fps frames, so past 60 fps they showed one frame
+// in a few. A turret's last shot's objects stay until a 60 fps frame has passed.
+namespace {
+
+struct TurretPiece {
+    uint32_t turret = 0;
+    uint32_t shot = 0;
+    double seconds = 0.0;
+    uint32_t frame = 0;  // the frame count it was last counted on
+};
+std::unordered_map<uint32_t, TurretPiece> g_turret_pieces;  // beam or glow object -> its shot
+std::unordered_map<uint32_t, uint32_t> g_turret_shots;      // turret -> its shots so far
+
+void AddTurretPiece(uint32_t turret, uint32_t piece) {
+    g_turret_pieces[piece] = {.turret = turret, .shot = g_turret_shots[turret], .frame = R32(kFrameCount)};
+}
+
+}  // namespace
+
+// at 0x2873B, once the shot's beam is placed (turret in edi, beam in ebp)
+void TurretBeamShot(X86Context& ctx, uint8_t*) {
+    g_turret_shots[ctx.edi]++;
+    AddTurretPiece(ctx.edi, ctx.ebp);
+}
+
+// at 0x287DF, once the glow where the beam hit is placed (turret in edi, glow in ebp)
+void TurretGlowShot(X86Context& ctx, uint8_t*) { AddTurretPiece(ctx.edi, ctx.ebp); }
+
+// at 0xCD005, before the life test; true keeps the object as it is (object in esi)
+bool TurretPieceHolds(X86Context& ctx, uint8_t*) {
+    auto found = g_turret_pieces.find(ctx.esi);
+    if (found == g_turret_pieces.end()) return false;
+    TurretPiece& piece = found->second;
+    bool last_shot = g_turret_shots[piece.turret] == piece.shot;
+    bool held = last_shot && UpdateHeld(piece.seconds, piece.frame);
+    if (!held) g_turret_pieces.erase(found);
+    return held;
 }
