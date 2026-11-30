@@ -2,7 +2,6 @@
 #include <cmath>
 #include <unordered_map>
 
-#include "core/log.h"
 #include "game/fpsfixes/step.h"
 #include "xdk/hle.h"
 
@@ -17,11 +16,8 @@ using kernel::G;
 constexpr uint32_t kColourStep = 0x0C;
 constexpr uint32_t kColour = 0x1C;
 constexpr uint32_t kChannels = 4;
-constexpr uint32_t kType = 0x38;  // byte
 // the particle object, in esi
-constexpr uint32_t kParent = 0x1C;
 constexpr uint32_t kRoom = 0x20;
-constexpr uint32_t kKind = 0xDB;      // byte
 constexpr uint32_t kCallArgs = 0x1C;  // 0xD7430's and 0xD7340's arguments, which the code pops next
 
 // the emitters' data, in edi
@@ -105,13 +101,6 @@ bool ParticleColourStep(X86Context& ctx, uint8_t*) {
 // at 0xCD5BA, 0xCD632 and 0xCD68A, in place of the floor test; true goes to the no floor branch
 bool ParticleWithoutRoom(X86Context& ctx, uint8_t*) {
     if (kernel::R32(ctx.esi + kRoom)) return false;
-    static bool logged = false;
-    if (!logged) {
-        uint32_t parent = kernel::R32(ctx.esi + kParent);
-        uint8_t kind = parent ? G<uint8_t>(parent + kKind) : 0;
-        LOGR("particle: type %u without a room, parent %08X kind %02X", G<uint8_t>(ctx.edi + kType), parent, kind);
-        logged = true;
-    }
     ctx.esp += kCallArgs;
     return true;
 }
