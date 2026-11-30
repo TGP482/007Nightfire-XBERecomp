@@ -29,8 +29,9 @@ list(FILTER XBE_HOST_SOURCES EXCLUDE REGEX "/src/(game|driving|launcher)/")
 set_source_files_properties(src/common/gyro.cpp src/app/game_code.cpp
                             PROPERTIES INCLUDE_DIRECTORIES "${sdl3_SOURCE_DIR}/include")
 # src/d3d, src/dsound and src/audio replace the SDK's Direct3D, renderers, render thread, DirectSound and audio
-# output; src/app and src/kernel its code builder, game check and relaunch, which go through nightfire.exe
-list(FILTER XBE_RUNTIME_SOURCES EXCLUDE REGEX "/(xdk/dsound|xdk/d3d8|gpu/d3d12|gpu/d3d11|gpu/vulkan|gpu/backend_common|gpu/render_thread|audio/xaudio2|app/game_code|app/game_files|kernel/boot)\\.cpp$")
+# output; src/app and src/kernel its code builder, game check and relaunch, which go through nightfire.exe; src/gpu
+# its Vulkan loader, with what FSR calls
+list(FILTER XBE_RUNTIME_SOURCES EXCLUDE REGEX "/(xdk/dsound|xdk/d3d8|gpu/d3d12|gpu/d3d11|gpu/vulkan|gpu/vulkan_api|gpu/backend_common|gpu/render_thread|audio/xaudio2|app/game_code|app/game_files|kernel/boot)\\.cpp$")
 
 # AMD FSR 3, built from the open source AMD FSR SDK in third_party/fidelityfx with the glue in src/gpu/fsr; its
 # shaders go to the FSR folder beside the exe, compiled when first used

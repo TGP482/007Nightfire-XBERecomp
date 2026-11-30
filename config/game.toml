@@ -550,6 +550,10 @@ on_false = 0x23E99
 at = 0x23F32
 call = "ShotSweepFrom"
 
+[[hook]]
+at = 0x221D3
+call = "ShotStopsAtConsoleEnd"
+
 # subtitles queue while off, hidden, so they show again when turned on (src/game/game_options.cpp)
 [[hook]]
 at = 0xD1E77
