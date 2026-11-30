@@ -329,6 +329,11 @@ on_true = 0x130A38
 at = 0x8D04A
 call = "DrivingAmbientOcclusion"
 
+# TAA's scene view, once a view's camera is current (src/driving/motion_vectors.cpp)
+[[hook]]
+at = 0x97042
+call = "DrivingSceneView"
+
 # the frame rate counter, after the HUD draw's last flush (src/driving/fps_counter.cpp)
 [[hook]]
 at = 0xE1A75

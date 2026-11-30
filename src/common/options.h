@@ -24,7 +24,7 @@ inline constexpr uint32_t kGameFov = 75;  // the game's 60 degrees vertical as h
 // the F10 DEBUG page and its cheats, in every build for now
 inline constexpr bool kDebug = true;
 bool HasNoclip();  // each image's debug.cpp
-void EndScene();  // motion_vectors.cpp: the scene is drawn, TAA resolves it
+void EndScene();  // each image's motion_vectors.cpp: the scene is drawn, TAA resolves it
 // the game's language ids (0xDBE10)
 enum Language : uint32_t {
     kEnglish = 0,
