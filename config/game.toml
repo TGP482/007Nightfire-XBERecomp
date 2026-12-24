@@ -571,6 +571,12 @@ at = 0xCBD3A
 call = "QueueSubtitle"
 on_true = 0xCBD42
 
+# the sound update runs at the console's rate (src/game/fpsfixes/sound_rate.cpp)
+[[hook]]
+at = 0xCC4B0
+call = "SoundBetweenFrames"
+on_true = 0xCB133  # its end
+
 # argument locations in API order for functions a link time code generated library compiled with another
 # convention: a register (eax ebx ecx edx esi edi ebp) or "stack" for the next stack slot, which the callee pops
 [abi]

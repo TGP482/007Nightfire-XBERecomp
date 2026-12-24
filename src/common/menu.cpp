@@ -23,7 +23,7 @@
 #include <imgui.h>
 
 #include "app/app.h"
-#include "audio/output.h"
+#include "audio/audio.h"
 #include "common/game_options.h"
 #include "common/menu.h"
 #include "common/monitor.h"
